@@ -19,7 +19,7 @@ import {
 } from 'react-native';
 import { COLORS, useTheme } from '../../context/ThemeContext';
 import { supabase } from '../../lib/supabase';
-import { navigateToVendor, navigateToVendorFromCustomer, previewVendorToCustomer } from '../../lib/customerNavigation';
+import { navigateToVendor, navigateToVendorFromCustomer, navigateFromRiderToCustomer } from '../../lib/customerNavigation';
 
 const RUPEE = String.fromCharCode(0x20B9);
 const RIVO_UPI_ID = 'atharvavedpanditrao-1@okicici';
@@ -435,25 +435,22 @@ setOrders(parsedOrders);
     }
   };
 
-  const handlePreviewVendorToCustomer = async (order: Order) => {
-    if (!order.vendor_location || !order.customer_addresses) {
-      Alert.alert('Location Unavailable', 'The vendor or customer coordinates are not available for this order.');
+  const handleNavigateToCustomer = async (order: Order) => {
+    if (!order.customer_addresses) {
+      Alert.alert('Location Unavailable', 'The customer delivery address is not available for this order.');
       return;
     }
 
-    const opened = await previewVendorToCustomer(
-      order.vendor_location,
-      order.customer_addresses
-    );
+    const opened = await navigateFromRiderToCustomer(order.customer_addresses);
 
     if (opened) {
-      showSuccessToast('Showing vendor-to-customer route options');
+      showSuccessToast('Opening navigation to customer');
     }
   };
 
   const handleNavigateBackToVendor = async (order: Order) => {
-    if (!order.customer_addresses || !order.vendor_location) {
-      Alert.alert('Location Unavailable', 'The customer or vendor coordinates are not available for this order.');
+    if (!order.vendor_location) {
+      Alert.alert('Location Unavailable', 'The vendor location is not available for this order.');
       return;
     }
 
@@ -1165,6 +1162,17 @@ setOrders(parsedOrders);
                             <Text style={styles.completeButtonText}>Accept Pickup</Text>
                           </TouchableOpacity>
                         </>
+                      )}
+
+                      {isPickedUp && item.customer_addresses && (
+                        <TouchableOpacity
+                          activeOpacity={0.8}
+                          style={[styles.completeButton, { backgroundColor: COLORS.emeraldGreen }]}
+                          disabled={submitting}
+                          onPress={() => handleNavigateToCustomer(item)}
+                        >
+                          <Text style={styles.completeButtonText}>Navigate To Customer</Text>
+                        </TouchableOpacity>
                       )}
 
                       {isPickedUp && (
