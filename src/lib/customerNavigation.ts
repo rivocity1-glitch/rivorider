@@ -1,3 +1,4 @@
+import * as Location from 'expo-location';
 import { Alert, Linking } from 'react-native';
 
 export type NavigationLocation = {
@@ -5,86 +6,98 @@ export type NavigationLocation = {
   longitude: number | null | undefined;
 };
 
-async function openGoogleMapsNavigation(
-  origin: NavigationLocation | null,
-  destination: NavigationLocation,
-  startNavigation = true,
-) {
-  if (
-    destination.latitude == null ||
-    destination.longitude == null ||
-    (origin && (origin.latitude == null || origin.longitude == null))
-  ) {
-    Alert.alert(
-      'Location Unavailable',
-      'The required start or destination location is not available for this order.',
-    );
+const MAX_ACCEPTABLE_GPS_ACCURACY_METERS = 100;
+
+function isValidLocation(location: NavigationLocation | null | undefined): location is { latitude: number; longitude: number } {
+  return !!location && Number.isFinite(location.latitude) && Number.isFinite(location.longitude)
+    && Number(location.latitude) >= -90 && Number(location.latitude) <= 90
+    && Number(location.longitude) >= -180 && Number(location.longitude) <= 180;
+}
+
+async function getFreshRiderLocation(): Promise<{ latitude: number; longitude: number } | null> {
+  try {
+    const servicesEnabled = await Location.hasServicesEnabledAsync();
+    if (!servicesEnabled) {
+      Alert.alert('Location Services Off', 'Turn on your device location/GPS, then try navigation again.');
+      return null;
+    }
+
+    let permission = await Location.getForegroundPermissionsAsync();
+    if (!permission.granted) permission = await Location.requestForegroundPermissionsAsync();
+    if (!permission.granted) {
+      Alert.alert('Location Permission Required', 'Allow RivoCity Rider to access your location to start accurate navigation.');
+      return null;
+    }
+
+    const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+    const { latitude, longitude, accuracy } = position.coords;
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+      Alert.alert('Location Unavailable', 'Your device did not return valid GPS coordinates. Move to an open area and try again.');
+      return null;
+    }
+    if (accuracy != null && accuracy > MAX_ACCEPTABLE_GPS_ACCURACY_METERS) {
+      Alert.alert('GPS Signal Weak', `Current GPS accuracy is about ${Math.round(accuracy)} m. Move to an open area and retry for a more accurate route.`);
+      return null;
+    }
+    return { latitude, longitude };
+  } catch (error) {
+    console.error('[Navigation] Unable to capture current rider location:', error);
+    Alert.alert('Location Error', 'Could not get your current GPS location. Check location permission and GPS, then try again.');
+    return null;
+  }
+}
+
+async function openGoogleMapsNavigation(origin: NavigationLocation, destination: NavigationLocation, startNavigation = true) {
+  if (!isValidLocation(origin) || !isValidLocation(destination)) {
+    Alert.alert('Location Unavailable', 'The start or destination coordinates are missing or invalid. Check the saved vendor/customer location.');
     return false;
   }
 
+  const originValue = `${origin.latitude},${origin.longitude}`;
   const destinationValue = `${destination.latitude},${destination.longitude}`;
-  const mapsUrl =
-    'https://www.google.com/maps/dir/?api=1' +
-    (origin
-      ? `&origin=${encodeURIComponent(`${origin.latitude},${origin.longitude}`)}`
-      : '') +
-    `&destination=${encodeURIComponent(destinationValue)}` +
-    '&travelmode=driving' +
-    (startNavigation ? '&dir_action=navigate' : '');
+  const mapsUrl = 'https://www.google.com/maps/dir/?api=1'
+    + `&origin=${encodeURIComponent(originValue)}`
+    + `&destination=${encodeURIComponent(destinationValue)}&travelmode=driving`
+    + (startNavigation ? '&dir_action=navigate' : '');
 
   try {
     await Linking.openURL(mapsUrl);
     return true;
   } catch (error) {
-    console.error('Error opening Google Maps navigation:', error);
-    Alert.alert(
-      'Navigation Error',
-      'Unable to open Google Maps navigation.',
-    );
+    console.error('[Navigation] Error opening Google Maps:', error);
+    Alert.alert('Navigation Error', 'Unable to open Google Maps. Make sure a maps app or browser is available.');
     return false;
   }
 }
 
-/**
- * Pickup: rider's current GPS location -> assigned vendor/store.
- * Omitting an explicit origin lets Google Maps use the rider's live location.
- * Open route preview first so the rider can compare available routes before starting.
- */
-export async function navigateToVendor(
-  vendorLocation: NavigationLocation,
-) {
-  return openGoogleMapsNavigation(null, vendorLocation, false);
+/** Rider's fresh GPS position -> assigned vendor. */
+export async function navigateToVendor(vendorLocation: NavigationLocation) {
+  if (!isValidLocation(vendorLocation)) {
+    Alert.alert('Vendor Location Unavailable', 'The assigned vendor does not have valid saved coordinates. Contact support or verify the vendor address.');
+    return false;
+  }
+  const riderLocation = await getFreshRiderLocation();
+  if (!riderLocation) return false;
+  return openGoogleMapsNavigation(riderLocation, vendorLocation, false);
 }
 
-/**
- * Delivery navigation: rider's current location -> customer.
- * Do not use the vendor as origin because the rider may be somewhere else.
- * Show the route overview so the rider can choose an appropriate route.
- */
-export async function navigateFromRiderToCustomer(
-  customerLocation: NavigationLocation,
-) {
-  return openGoogleMapsNavigation(null, customerLocation, false);
+/** Rider's fresh GPS position -> customer's saved delivery address. */
+export async function navigateFromRiderToCustomer(customerLocation: NavigationLocation) {
+  if (!isValidLocation(customerLocation)) {
+    Alert.alert('Customer Location Unavailable', 'The saved delivery address does not have valid coordinates. Ask the customer/support to correct the address pin.');
+    return false;
+  }
+  const riderLocation = await getFreshRiderLocation();
+  if (!riderLocation) return false;
+  return openGoogleMapsNavigation(riderLocation, customerLocation, true);
 }
 
-/**
- * Route preview: vendor/store -> customer, shown as a route overview rather than
- * pretending the rider is starting at the vendor.
- */
-export async function previewVendorToCustomer(
-  vendorLocation: NavigationLocation,
-  customerLocation: NavigationLocation,
-) {
-  return openGoogleMapsNavigation(vendorLocation, customerLocation, true);
+/** Preview the planned vendor -> customer leg; this is not the rider's current route. */
+export async function previewVendorToCustomer(vendorLocation: NavigationLocation, customerLocation: NavigationLocation) {
+  return openGoogleMapsNavigation(vendorLocation, customerLocation, false);
 }
 
-/**
- * Return: customer -> the same assigned vendor/store.
- * The customer coordinates are the explicit origin for this stage.
- */
-export async function navigateToVendorFromCustomer(
-  customerLocation: NavigationLocation,
-  vendorLocation: NavigationLocation,
-) {
-  return openGoogleMapsNavigation(customerLocation, vendorLocation);
+/** Rider's fresh GPS position -> original vendor, for return journeys. */
+export async function navigateToVendorFromCustomer(_customerLocation: NavigationLocation, vendorLocation: NavigationLocation) {
+  return navigateToVendor(vendorLocation);
 }
