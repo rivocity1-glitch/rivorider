@@ -449,8 +449,8 @@ setOrders(parsedOrders);
   };
 
   const handleNavigateBackToVendor = async (order: Order) => {
-    if (!order.customer_addresses || !order.vendor_location) {
-      Alert.alert('Location Unavailable', 'The customer or vendor coordinates are not available for this order.');
+    if (!order.vendor_location) {
+      Alert.alert('Location Unavailable', 'The vendor location is not available for this order.');
       return;
     }
 
