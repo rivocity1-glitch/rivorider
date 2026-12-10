@@ -22,7 +22,6 @@ import { supabase } from '../../lib/supabase';
 import { navigateToVendor, navigateToVendorFromCustomer, navigateFromRiderToCustomer } from '../../lib/customerNavigation';
 
 const RUPEE = String.fromCharCode(0x20B9);
-const RIVO_UPI_ID = 'atharvavedpanditrao-1@okicici';
 
 interface Order {
   id: string;
@@ -607,22 +606,32 @@ setOrders(parsedOrders);
 
   const updateOrderStatusDirectly = async (orderId: string, nextStatus: string) => {
     try {
+      if (!currentRiderId) throw new Error('Rider session is not ready. Refresh and try again.');
+      if (!['picked_up', 'out_for_delivery'].includes(nextStatus)) {
+        throw new Error('Unsupported delivery status transition.');
+      }
+
       setSubmitting(true);
       const nowIso = new Date().toISOString();
 
       const { data: updatedOrder, error: orderUpdateError } = await supabase
         .from('orders')
         .update({ order_status: nextStatus })
-        .eq('id', orderId);
+        .eq('id', orderId)
+        .eq('rider_id', currentRiderId)
+        .select('id')
+        .maybeSingle();
 
       if (orderUpdateError) throw orderUpdateError;
+      if (!updatedOrder) throw new Error('This order is no longer assigned to your rider account. Refresh your deliveries.');
 
-      await supabase.from('order_tracking').insert({
+      const { error: trackingError } = await supabase.from('order_tracking').insert({
         order_id: orderId,
         status: nextStatus,
         remarks: `Status updated to ${nextStatus.toUpperCase()}`,
         created_at: nowIso,
       });
+      if (trackingError) console.warn('Delivery status changed, but its tracking entry was not saved:', trackingError.message);
 
       if (nextStatus === 'picked_up') {
         showSuccessToast('Pickup Accepted Successfully');
