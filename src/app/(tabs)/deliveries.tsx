@@ -19,10 +19,9 @@ import {
 } from 'react-native';
 import { COLORS, useTheme } from '../../context/ThemeContext';
 import { supabase } from '../../lib/supabase';
-import { navigateToVendor, navigateToVendorFromCustomer, navigateFromRiderToCustomer } from '../../lib/customerNavigation';
+import { navigateToVendor, navigateToVendorFromCustomer, navigateFromRiderToCustomer, previewVendorToCustomer } from '../../lib/customerNavigation';
 
 const RUPEE = String.fromCharCode(0x20B9);
-const RIVO_UPI_ID = 'atharvavedpanditrao-1@okicici';
 
 interface Order {
   id: string;
@@ -84,6 +83,7 @@ export default function DeliveriesScreen() {
   const [modalVisible, setModalVisible] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'upi'>('cash');
+  const [rivoUpiId, setRivoUpiId] = useState('');
   const [amountReceived, setAmountReceived] = useState('');
   const [transactionRef, setTransactionRef] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -134,6 +134,32 @@ export default function DeliveriesScreen() {
 
   useEffect(() => {
     fetchRiderOrders();
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadPlatformUpiId = async () => {
+      const { data, error } = await supabase
+        .from('platform_settings')
+        .select('setting_value')
+        .eq('setting_key', 'platform_config')
+        .maybeSingle();
+
+      if (error) {
+        console.warn('[Payments] Could not load platform UPI configuration:', error.message);
+        return;
+      }
+
+      const config = (data?.setting_value || {}) as Record<string, any>;
+      const upiId = String(config?.paymentDetails?.upiId || '').trim();
+      if (!cancelled) setRivoUpiId(upiId);
+    };
+
+    loadPlatformUpiId().catch(error => {
+      console.warn('[Payments] Could not load platform UPI configuration:', error);
+    });
+
+    return () => { cancelled = true; };
   }, []);
 
   useEffect(() => {
@@ -448,9 +474,19 @@ setOrders(parsedOrders);
     }
   };
 
+  const handlePreviewVendorToCustomer = async (order: Order) => {
+    if (!order.vendor_location || !order.customer_addresses) {
+      Alert.alert('Location Unavailable', 'Both vendor and customer coordinates are required to preview this route.');
+      return;
+    }
+
+    const opened = await previewVendorToCustomer(order.vendor_location, order.customer_addresses);
+    if (opened) showSuccessToast('Previewing vendor-to-customer route');
+  };
+
   const handleNavigateBackToVendor = async (order: Order) => {
-    if (!order.vendor_location) {
-      Alert.alert('Location Unavailable', 'The vendor location is not available for this order.');
+    if (!order.vendor_location || !order.customer_addresses) {
+      Alert.alert('Location Unavailable', 'The vendor or customer location is not available for this order.');
       return;
     }
 
@@ -607,22 +643,32 @@ setOrders(parsedOrders);
 
   const updateOrderStatusDirectly = async (orderId: string, nextStatus: string) => {
     try {
+      if (!currentRiderId) throw new Error('Rider session is not ready. Refresh and try again.');
+      if (!['picked_up', 'out_for_delivery'].includes(nextStatus)) {
+        throw new Error('Unsupported delivery status transition.');
+      }
+
       setSubmitting(true);
       const nowIso = new Date().toISOString();
 
       const { data: updatedOrder, error: orderUpdateError } = await supabase
         .from('orders')
         .update({ order_status: nextStatus })
-        .eq('id', orderId);
+        .eq('id', orderId)
+        .eq('rider_id', currentRiderId)
+        .select('id')
+        .maybeSingle();
 
       if (orderUpdateError) throw orderUpdateError;
+      if (!updatedOrder) throw new Error('This order is no longer assigned to your rider account. Refresh your deliveries.');
 
-      await supabase.from('order_tracking').insert({
+      const { error: trackingError } = await supabase.from('order_tracking').insert({
         order_id: orderId,
         status: nextStatus,
         remarks: `Status updated to ${nextStatus.toUpperCase()}`,
         created_at: nowIso,
       });
+      if (trackingError) console.warn('Delivery status changed, but its tracking entry was not saved:', trackingError.message);
 
       if (nextStatus === 'picked_up') {
         showSuccessToast('Pickup Accepted Successfully');
@@ -733,8 +779,8 @@ setOrders(parsedOrders);
     setModalVisible(true);
   };
 
-  const upiQrValue = selectedOrder
-    ? 'upi://pay?pa=' + encodeURIComponent(RIVO_UPI_ID)
+  const upiQrValue = selectedOrder && rivoUpiId
+    ? 'upi://pay?pa=' + encodeURIComponent(rivoUpiId)
       + '&pn=' + encodeURIComponent('RivoCity')
       + '&am=' + Number(selectedOrder.total_amount || 0).toFixed(2)
       + '&cu=INR'
@@ -755,6 +801,10 @@ setOrders(parsedOrders);
     }
 
     const orderAlreadyPaid = String(selectedOrder.payment_status || '').toLowerCase() === 'paid';
+    if (!orderAlreadyPaid && paymentMethod === 'upi' && !rivoUpiId) {
+      Alert.alert('UPI Not Configured', 'The platform UPI ID is not configured. Use cash collection or contact support.');
+      return;
+    }
     let cashReceivedNum = 0;
     let changeReturnedNum = 0;
 
@@ -1499,7 +1549,11 @@ setOrders(parsedOrders);
                   <Text style={[styles.upiAmountLabel, { color: theme.textMuted }]}>Amount To Collect</Text>
                   <Text style={[styles.upiAmountValue, { color: COLORS.emeraldGreen }]}>{RUPEE}{selectedOrder?.total_amount}</Text>
                   <View style={[styles.qrContainerBox, { backgroundColor: '#FFFFFF', borderColor: theme.border }]}>
-                    <QRCode value={upiQrValue} size={220} backgroundColor="#FFFFFF" color="#000000" />
+                    {rivoUpiId ? (
+                      <QRCode value={upiQrValue} size={220} backgroundColor="#FFFFFF" color="#000000" />
+                    ) : (
+                      <Text style={[styles.upiHelperNoteText, { color: theme.textMuted, padding: 16 }]}>UPI collection is not configured. Please choose cash or contact support.</Text>
+                    )}
                   </View>
                   <View style={styles.upiDetailsMetaBox}>
                     <View style={styles.upiMetaRowItem}>
@@ -1508,7 +1562,7 @@ setOrders(parsedOrders);
                     </View>
                     <View style={styles.upiMetaRowItem}>
                       <Text style={[styles.upiMetaLabelText, { color: theme.textMuted }]}>UPI ID</Text>
-                      <Text style={[styles.upiMetaValueText, { color: theme.text }]}>{RIVO_UPI_ID}</Text>
+                      <Text style={[styles.upiMetaValueText, { color: theme.text }]}>{rivoUpiId || 'Not configured'}</Text>
                     </View>
                   </View>
                   <Text style={[styles.upiHelperNoteText, { color: theme.textMuted }]}>"Ask the customer to scan this QR using any UPI app."</Text>
