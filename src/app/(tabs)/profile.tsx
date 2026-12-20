@@ -1148,7 +1148,7 @@ export default function ProfileScreen() {
 
   const handleDeleteAccount = async () => {
     const deleteAccountUrl =
-      'https://rivocity.com/delete-account';
+      'https://rivocity.com/delete-account?type=rider';
 
     try {
       const supported =
