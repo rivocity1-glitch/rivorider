@@ -348,9 +348,7 @@ const vendorIds = Array.from(
 
       if (vendorIds.length > 0) {
         const { data: vendorProfiles, error: vendorProfilesError } = await supabase
-          .from('vendor_profiles')
-          .select('vendor_id, latitude, longitude')
-          .in('vendor_id', vendorIds);
+          .rpc('get_rider_vendor_locations', { p_vendor_ids: vendorIds });
 
         if (vendorProfilesError) {
           console.warn('Vendor location lookup warning:', vendorProfilesError);
