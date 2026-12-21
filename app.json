@@ -2,7 +2,7 @@
   "expo": {
     "name": "RivoCity Rider",
     "slug": "rivorider",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "owner": "rivo.ved",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -27,7 +27,8 @@
         "android.permission.MODIFY_AUDIO_SETTINGS",
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
-      ]
+      ],
+      "versionCode": 3
     },
     "web": {
       "output": "static",
