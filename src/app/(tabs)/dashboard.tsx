@@ -49,11 +49,11 @@ interface SlotTemplate {
 }
 
 const SHIFT_TEMPLATES: SlotTemplate[] = [
-  { id: '1', name: 'Morning Hustle', subtitle: 'Breakfast & Early Rush', startHour: 6, endHour: 10, iconName: 'sunny-outline' },
-  { id: '2', name: 'Peak Conqueror', subtitle: 'Prime Lunch Demand', startHour: 10, endHour: 14, iconName: 'rocket-outline' },
-  { id: '3', name: 'Unstoppable Momentum', subtitle: 'Tea & Evening Snack Orders', startHour: 14, endHour: 18, iconName: 'flash-outline' },
-  { id: '4', name: 'Night Champion', subtitle: 'Dinner Peak Orders', startHour: 18, endHour: 22, iconName: 'star-outline' },
-  { id: '5', name: 'Midnight Legend', subtitle: 'Late Night Cravings', startHour: 22, endHour: 2, iconName: 'moon-outline' },
+  { id: '1', name: 'Morning', subtitle: 'Morning shift', startHour: 6, endHour: 10, iconName: 'sunny-outline' },
+  { id: '2', name: 'Afternoon', subtitle: 'Afternoon shift', startHour: 10, endHour: 14, iconName: 'rocket-outline' },
+  { id: '3', name: 'Evening', subtitle: 'Evening shift', startHour: 14, endHour: 18, iconName: 'flash-outline' },
+  { id: '4', name: 'Night', subtitle: 'Night shift', startHour: 18, endHour: 22, iconName: 'star-outline' },
+  { id: '5', name: 'Late Night', subtitle: 'Late-night shift', startHour: 22, endHour: 2, iconName: 'moon-outline' },
 ];
 
 type IncidentTypeKey =
