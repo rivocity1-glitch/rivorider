@@ -100,5 +100,11 @@ export default function ResetPasswordScreen() {
 
 async function supabaseSignOutSafely() {
   const { supabase } = await import('../../lib/supabase');
+  const { unregisterRiderPushToken } = await import('../../lib/fcmPushNotifications');
+  try {
+    await unregisterRiderPushToken();
+  } catch (pushCleanupError) {
+    console.warn('Rider push-token cleanup failed:', pushCleanupError);
+  }
   await supabase.auth.signOut();
 }
