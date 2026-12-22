@@ -106,11 +106,11 @@ export default function RootLayout() {
 
     const openNotificationTarget = (message: any) => {
       const actionUrl = message?.data?.action_url;
-      if (!actionUrl) return;
-      if (String(actionUrl).startsWith('/')) {
-        router.push(String(actionUrl) as any);
+      if (typeof actionUrl !== 'string' || !actionUrl) return;
+      if (actionUrl.startsWith('/')) {
+        router.push(actionUrl as any);
       } else {
-        Linking.openURL(String(actionUrl)).catch((openError) => {
+        Linking.openURL(actionUrl).catch((openError) => {
           console.warn('Unable to open rider notification target:', openError);
         });
       }
@@ -123,8 +123,10 @@ export default function RootLayout() {
         console.warn('Unable to read initial rider notification:', notificationError);
       });
       unsubscribeMessage = onMessage(messaging, (message) => {
-        const title = message.notification?.title || message.data?.title || 'RivoCity Rider';
-        const body = message.notification?.body || message.data?.body || 'You have a new notification.';
+        const rawTitle = message.notification?.title || message.data?.title;
+        const rawBody = message.notification?.body || message.data?.body;
+        const title = typeof rawTitle === 'string' ? rawTitle : 'RivoCity Rider';
+        const body = typeof rawBody === 'string' ? rawBody : 'You have a new notification.';
         Alert.alert(title, body, [
           { text: 'Open', onPress: () => openNotificationTarget(message) },
           { text: 'Dismiss', style: 'cancel' },
