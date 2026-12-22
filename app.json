@@ -28,33 +28,24 @@
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
       ],
-      "versionCode": 3
+      "versionCode": 3,
+      "googleServicesFile": "./google-services.json"
     },
     "web": {
       "output": "static",
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
-      "expo-router",
+      "@react-native-firebase/app",
       [
-        "expo-splash-screen",
+        "@react-native-firebase/messaging",
         {
-          "image": "./assets/splash-icon.png",
-          "imageWidth": 200,
-          "resizeMode": "contain",
-          "backgroundColor": "#0D0D0D"
+          "android": {
+            "notificationIcon": "./assets/notification-icon.png",
+            "notificationColor": "#2ECC71"
+          }
         }
-      ],
-      "expo-audio",
-      [
-        "expo-location",
-        {
-          "locationAlwaysAndWhenInUsePermission": "Allow RivoCity Rider to access your location."
-        }
-      ],
-      "expo-web-browser",
-      "expo-asset",
-      "expo-image"
+      ]
     ],
     "experiments": {
       "typedRoutes": true,
