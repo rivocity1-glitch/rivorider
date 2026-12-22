@@ -8,6 +8,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ThemeProvider } from '../context/ThemeContext';
 import AnimatedSplash from '../../components/splash/AnimatedSplash';
 import { supabase } from '../lib/supabase';
+import { registerRiderPushToken, stopRiderFcmTokenRefresh } from '../lib/fcmPushNotifications';
 
 type ProfileChecklist = { pending: string[]; completed: number; total: number };
 
@@ -97,6 +98,21 @@ export default function RootLayout() {
       authSubscription.unsubscribe();
     };
   }, [router]);
+
+  useEffect(() => {
+    if (!session?.user?.id) {
+      stopRiderFcmTokenRefresh();
+      return;
+    }
+
+    registerRiderPushToken(session.user.id).catch((pushError) => {
+      console.warn('Rider FCM registration failed:', pushError);
+    });
+
+    return () => {
+      stopRiderFcmTokenRefresh();
+    };
+  }, [session?.user?.id]);
 
   useEffect(() => {
     let mounted = true;
