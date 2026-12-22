@@ -8,11 +8,13 @@
     "icon": "./assets/icon.png",
     "scheme": "rivorider",
     "userInterfaceStyle": "automatic",
+    "newArchEnabled": true,
     "ios": {
       "icon": "./assets/icon.png"
     },
     "android": {
       "package": "com.rivo.ved.rivorider",
+      "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "backgroundColor": "#16A34A",
         "foregroundImage": "./assets/adaptive-icon.png",
@@ -28,8 +30,7 @@
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
       ],
-      "versionCode": 3,
-      "googleServicesFile": "./google-services.json"
+      "versionCode": 3
     },
     "web": {
       "output": "static",
