@@ -44,7 +44,8 @@
           "android": {
             "notificationIcon": "./assets/notification-icon.png",
             "notificationColor": "#2ECC71"
-          }
+          },
+          "installationIdEnabled": true
         }
       ],
       "expo-router",
