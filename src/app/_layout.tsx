@@ -3,7 +3,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { useFonts } from 'expo-font';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { getMessaging, getInitialNotification, onMessage, onNotificationOpenedApp } from '@react-native-firebase/messaging';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ThemeProvider } from '../context/ThemeContext';
 import AnimatedSplash from '../../components/splash/AnimatedSplash';
@@ -96,6 +97,46 @@ export default function RootLayout() {
       mounted = false;
       linkSubscription.remove();
       authSubscription.unsubscribe();
+    };
+  }, [router]);
+
+  useEffect(() => {
+    let unsubscribeMessage: (() => void) | undefined;
+    let unsubscribeOpened: (() => void) | undefined;
+
+    const openNotificationTarget = (message: any) => {
+      const actionUrl = message?.data?.action_url;
+      if (!actionUrl) return;
+      if (String(actionUrl).startsWith('/')) {
+        router.push(String(actionUrl) as any);
+      } else {
+        Linking.openURL(String(actionUrl)).catch((openError) => {
+          console.warn('Unable to open rider notification target:', openError);
+        });
+      }
+    };
+
+    try {
+      const messaging = getMessaging();
+      unsubscribeOpened = onNotificationOpenedApp(messaging, openNotificationTarget);
+      getInitialNotification(messaging).then(openNotificationTarget).catch((notificationError) => {
+        console.warn('Unable to read initial rider notification:', notificationError);
+      });
+      unsubscribeMessage = onMessage(messaging, (message) => {
+        const title = message.notification?.title || message.data?.title || 'RivoCity Rider';
+        const body = message.notification?.body || message.data?.body || 'You have a new notification.';
+        Alert.alert(title, body, [
+          { text: 'Open', onPress: () => openNotificationTarget(message) },
+          { text: 'Dismiss', style: 'cancel' },
+        ]);
+      });
+    } catch (notificationError) {
+      console.warn('Rider FCM notification listeners are unavailable:', notificationError);
+    }
+
+    return () => {
+      unsubscribeMessage?.();
+      unsubscribeOpened?.();
     };
   }, [router]);
 
