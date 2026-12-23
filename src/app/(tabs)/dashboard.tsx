@@ -451,9 +451,15 @@ export default function DashboardScreen() {
     try {
       let uploadedStoragePath = '';
       if (attachedPhotoUri) {
-        const response = await fetch(attachedPhotoUri); const blob = await response.blob(); const fileExt = attachedPhotoUri.split('.').pop() || 'jpg'; const fileName = `${rider.id}/${Date.now()}.${fileExt}`;
-        const { data: storageData, error: storageErr } = await supabase.storage.from('rider-sos').upload(fileName, blob, { contentType: `image/${fileExt}`, upsert: true });
-        if (storageErr) throw new Error('Failed to upload evidence photo. Please try again.'); if (storageData) uploadedStoragePath = storageData.path;
+        const response = await fetch(attachedPhotoUri); const blob = await response.blob();
+        const cleanPhotoUri = attachedPhotoUri.split('?')[0];
+        const rawExtension = cleanPhotoUri.split('.').pop()?.toLowerCase() || 'jpg';
+        const fileExt = ['jpg', 'jpeg', 'png', 'webp', 'heic'].includes(rawExtension) ? rawExtension : 'jpg';
+        const contentType = fileExt === 'jpg' || fileExt === 'jpeg' ? 'image/jpeg' : `image/${fileExt}`;
+        const fileName = `${rider.id}/${Date.now()}.${fileExt}`;
+        const { data: storageData, error: storageErr } = await supabase.storage.from('rider-sos').upload(fileName, blob, { contentType, upsert: true });
+        if (storageErr) throw new Error(`Evidence photo upload failed: ${storageErr.message}`);
+        if (storageData) uploadedStoragePath = storageData.path;
       }
       const payload: Record<string, any> = { rider_id: rider.id, issue_type: selectedSosOption.type, description: customInputText.trim() || selectedSosOption.desc, photo_url: uploadedStoragePath || null, latitude: gpsCoords.latitude, longitude: gpsCoords.longitude, location_accuracy: gpsCoords.location_accuracy, status: 'pending', created_at: new Date().toISOString(), updated_at: new Date().toISOString(), vendor_id: activeOrderContext?.vendor_id || null, vendor_name: activeOrderContext?.vendors?.shop_name || null, order_id: activeOrderContext?.id || null, order_number: activeOrderContext?.order_number || null };
       if (accidentTarget) payload.accident_target = accidentTarget; if (fuelType) payload.fuel_type = fuelType; if (breakdownType) payload.breakdown_type = breakdownType; if (assistanceType) payload.assistance_type = assistanceType; if (customInputText.trim()) payload.custom_description = customInputText.trim();
