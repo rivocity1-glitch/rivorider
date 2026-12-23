@@ -14,7 +14,6 @@ import {
   View,
 } from 'react-native';
 
-import { registerForPushNotifications } from '@/lib/pushNotifications';
 import { useTheme } from '../../context/ThemeContext';
 import { signInRider } from '../../services/auth';
 
@@ -55,11 +54,6 @@ export default function LoginScreen() {
     try {
       await signInRider(email, password);
 
-      try {
-        await registerForPushNotifications();
-      } catch (err) {
-        console.warn('Push registration failed:', err);
-      }
 
       router.replace('/(tabs)/dashboard' as any);
     } catch (error: any) {

@@ -1,4 +1,5 @@
 // src/app/(tabs)/dashboard.tsx
+import { unregisterRiderPushToken } from "../../lib/fcmPushNotifications";
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as ImagePicker from 'expo-image-picker';
@@ -481,7 +482,11 @@ export default function DashboardScreen() {
   const formatOrderAge = (createdAt: string) => { if (!createdAt) return ''; const created = new Date(createdAt).getTime(); const diffMinutes = Math.max(0, Math.floor((Date.now() - created) / 60000)); if (diffMinutes < 1) return 'Just now'; if (diffMinutes < 60) return `${diffMinutes} min ago`; const hours = Math.floor(diffMinutes / 60); return `${hours}h ${diffMinutes % 60}m ago`; };
 
   if (errorProfile) {
-    return <View style={[styles.centerContainer, { backgroundColor: theme.bg }]}><Text style={styles.errorTitle}>Sync Interrupted</Text><TouchableOpacity onPress={() => supabase.auth.signOut()} style={styles.errorButton}><Text style={{ color: LOCAL_COLORS.white, fontWeight: '700' }}>Login Again</Text></TouchableOpacity></View>;
+    return <View style={[styles.centerContainer, { backgroundColor: theme.bg }]}><Text style={styles.errorTitle}>Sync Interrupted</Text><TouchableOpacity onPress={async () => {
+        try { await unregisterRiderPushToken(); }
+        catch (pushCleanupError) { console.warn("Rider push-token cleanup failed:", pushCleanupError); }
+        await supabase.auth.signOut();
+      }} style={styles.errorButton}><Text style={{ color: LOCAL_COLORS.white, fontWeight: '700' }}>Login Again</Text></TouchableOpacity></View>;
   }
 
   const isAvailable = rider?.availability_status?.toLowerCase() === 'available';

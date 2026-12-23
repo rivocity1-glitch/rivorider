@@ -3,11 +3,13 @@ import { Ionicons } from '@expo/vector-icons';
 import { useFonts } from 'expo-font';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { getMessaging, getInitialNotification, onMessage, onNotificationOpenedApp } from '@react-native-firebase/messaging';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ThemeProvider } from '../context/ThemeContext';
 import AnimatedSplash from '../../components/splash/AnimatedSplash';
 import { supabase } from '../lib/supabase';
+import { registerRiderPushToken, stopRiderFcmTokenRefresh } from '../lib/fcmPushNotifications';
 
 type ProfileChecklist = { pending: string[]; completed: number; total: number };
 
@@ -97,6 +99,63 @@ export default function RootLayout() {
       authSubscription.unsubscribe();
     };
   }, [router]);
+
+  useEffect(() => {
+    let unsubscribeMessage: (() => void) | undefined;
+    let unsubscribeOpened: (() => void) | undefined;
+
+    const openNotificationTarget = (message: any) => {
+      const actionUrl = message?.data?.action_url;
+      if (typeof actionUrl !== 'string' || !actionUrl) return;
+      if (actionUrl.startsWith('/')) {
+        router.push(actionUrl as any);
+      } else {
+        Linking.openURL(actionUrl).catch((openError) => {
+          console.warn('Unable to open rider notification target:', openError);
+        });
+      }
+    };
+
+    try {
+      const messaging = getMessaging();
+      unsubscribeOpened = onNotificationOpenedApp(messaging, openNotificationTarget);
+      getInitialNotification(messaging).then(openNotificationTarget).catch((notificationError) => {
+        console.warn('Unable to read initial rider notification:', notificationError);
+      });
+      unsubscribeMessage = onMessage(messaging, (message) => {
+        const rawTitle = message.notification?.title || message.data?.title;
+        const rawBody = message.notification?.body || message.data?.body;
+        const title = typeof rawTitle === 'string' ? rawTitle : 'RivoCity Rider';
+        const body = typeof rawBody === 'string' ? rawBody : 'You have a new notification.';
+        Alert.alert(title, body, [
+          { text: 'Open', onPress: () => openNotificationTarget(message) },
+          { text: 'Dismiss', style: 'cancel' },
+        ]);
+      });
+    } catch (notificationError) {
+      console.warn('Rider FCM notification listeners are unavailable:', notificationError);
+    }
+
+    return () => {
+      unsubscribeMessage?.();
+      unsubscribeOpened?.();
+    };
+  }, [router]);
+
+  useEffect(() => {
+    if (!session?.user?.id) {
+      stopRiderFcmTokenRefresh();
+      return;
+    }
+
+    registerRiderPushToken(session.user.id).catch((pushError) => {
+      console.warn('Rider FCM registration failed:', pushError);
+    });
+
+    return () => {
+      stopRiderFcmTokenRefresh();
+    };
+  }, [session?.user?.id]);
 
   useEffect(() => {
     let mounted = true;

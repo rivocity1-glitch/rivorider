@@ -8,11 +8,13 @@
     "icon": "./assets/icon.png",
     "scheme": "rivorider",
     "userInterfaceStyle": "automatic",
+    "newArchEnabled": true,
     "ios": {
       "icon": "./assets/icon.png"
     },
     "android": {
       "package": "com.rivo.ved.rivorider",
+      "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "backgroundColor": "#16A34A",
         "foregroundImage": "./assets/adaptive-icon.png",
@@ -35,6 +37,17 @@
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
+      "@react-native-firebase/app",
+      [
+        "@react-native-firebase/messaging",
+        {
+          "android": {
+            "notificationIcon": "./assets/notification-icon.png",
+            "notificationColor": "#2ECC71"
+          },
+          "installationIdEnabled": true
+        }
+      ],
       "expo-router",
       [
         "expo-splash-screen",

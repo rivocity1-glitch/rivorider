@@ -1,3 +1,4 @@
+import { unregisterRiderPushToken } from "../../lib/fcmPushNotifications";
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';
@@ -1195,8 +1196,14 @@ export default function ProfileScreen() {
         {
           text: 'Logout',
           style: 'destructive',
-          onPress: () =>
-            supabase.auth.signOut(),
+          onPress: async () => {
+            try {
+              await unregisterRiderPushToken();
+            } catch (pushCleanupError) {
+              console.warn("Rider push-token cleanup failed:", pushCleanupError);
+            }
+            await supabase.auth.signOut();
+          },
         },
       ]
     );
