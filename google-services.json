@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "772141420505",
+    "project_id": "rivocity-cf9d5",
+    "storage_bucket": "rivocity-cf9d5.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:772141420505:android:e06e5f6c906eec88c493c8",
+        "android_client_info": {
+          "package_name": "com.rivo.city.customer"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBkT0cipvDQO3D31_4e08NGxT9lI5GdgHk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:772141420505:android:58bc78d0d3c99274c493c8",
+        "android_client_info": {
+          "package_name": "com.rivo.ved.rivorider"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBkT0cipvDQO3D31_4e08NGxT9lI5GdgHk"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
