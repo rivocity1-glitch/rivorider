@@ -2,14 +2,20 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useFonts } from 'expo-font';
 import { Stack, useRouter, useSegments } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { getMessaging, getInitialNotification, onMessage, onNotificationOpenedApp } from '@react-native-firebase/messaging';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ThemeProvider } from '../context/ThemeContext';
 import AnimatedSplash from '../../components/splash/AnimatedSplash';
 import { supabase } from '../lib/supabase';
-import { registerRiderPushToken, stopRiderFcmTokenRefresh } from '../lib/fcmPushNotifications';
+import {
+  ensureRiderBackgroundHandler,
+  extractRiderNotificationPayload,
+  isSafeActionUrl,
+  registerRiderPushToken,
+  stopRiderFcmTokenRefresh,
+} from '../lib/fcmPushNotifications';
 
 type ProfileChecklist = { pending: string[]; completed: number; total: number };
 
@@ -54,6 +60,8 @@ export default function RootLayout() {
   const router = useRouter();
   const segments = useSegments();
   const insets = useSafeAreaInsets();
+  const pendingActionUrlRef = useRef<string | null>(null);
+  const lastForegroundNotificationIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -104,9 +112,8 @@ export default function RootLayout() {
     let unsubscribeMessage: (() => void) | undefined;
     let unsubscribeOpened: (() => void) | undefined;
 
-    const openNotificationTarget = (message: any) => {
-      const actionUrl = message?.data?.action_url;
-      if (typeof actionUrl !== 'string' || !actionUrl) return;
+    const navigateToActionUrl = (actionUrl: string | null) => {
+      if (!actionUrl || !isSafeActionUrl(actionUrl)) return;
       if (actionUrl.startsWith('/')) {
         router.push(actionUrl as any);
       } else {
@@ -116,21 +123,41 @@ export default function RootLayout() {
       }
     };
 
+    const openNotificationTarget = (message: any) => {
+      const payload = extractRiderNotificationPayload(message);
+      if (!payload.actionUrl) return;
+      navigateToActionUrl(payload.actionUrl);
+    };
+
     try {
+      ensureRiderBackgroundHandler();
       const messaging = getMessaging();
       unsubscribeOpened = onNotificationOpenedApp(messaging, openNotificationTarget);
-      getInitialNotification(messaging).then(openNotificationTarget).catch((notificationError) => {
+      getInitialNotification(messaging).then((message) => {
+        if (!message) return;
+        const payload = extractRiderNotificationPayload(message);
+        if (payload.actionUrl) {
+          pendingActionUrlRef.current = payload.actionUrl;
+        }
+      }).catch((notificationError) => {
         console.warn('Unable to read initial rider notification:', notificationError);
       });
       unsubscribeMessage = onMessage(messaging, (message) => {
-        const rawTitle = message.notification?.title || message.data?.title;
-        const rawBody = message.notification?.body || message.data?.body;
-        const title = typeof rawTitle === 'string' ? rawTitle : 'RivoCity Rider';
-        const body = typeof rawBody === 'string' ? rawBody : 'You have a new notification.';
-        Alert.alert(title, body, [
-          { text: 'Open', onPress: () => openNotificationTarget(message) },
-          { text: 'Dismiss', style: 'cancel' },
-        ]);
+        const payload = extractRiderNotificationPayload(message);
+        if (
+          payload.notificationId &&
+          lastForegroundNotificationIdRef.current === payload.notificationId
+        ) {
+          return;
+        }
+        lastForegroundNotificationIdRef.current = payload.notificationId;
+        const buttons = payload.actionUrl
+          ? [
+              { text: 'Open', onPress: () => navigateToActionUrl(payload.actionUrl) },
+              { text: 'Dismiss', style: 'cancel' as const },
+            ]
+          : [{ text: 'OK', style: 'cancel' as const }];
+        Alert.alert(payload.title, payload.body, buttons);
       });
     } catch (notificationError) {
       console.warn('Rider FCM notification listeners are unavailable:', notificationError);
@@ -141,6 +168,22 @@ export default function RootLayout() {
       unsubscribeOpened?.();
     };
   }, [router]);
+
+  useEffect(() => {
+    if (!authInitialized || !splashFinished || !session) return;
+    const segmentList = segments as string[];
+    if (segmentList[0] === '(auth)') return;
+    const pendingUrl = pendingActionUrlRef.current;
+    if (!pendingUrl) return;
+    pendingActionUrlRef.current = null;
+    if (pendingUrl.startsWith('/')) {
+      router.push(pendingUrl as any);
+    } else if (isSafeActionUrl(pendingUrl)) {
+      Linking.openURL(pendingUrl).catch((openError) => {
+        console.warn('Unable to open deferred rider notification target:', openError);
+      });
+    }
+  }, [authInitialized, splashFinished, session, segments, router]);
 
   useEffect(() => {
     if (!session?.user?.id) {
