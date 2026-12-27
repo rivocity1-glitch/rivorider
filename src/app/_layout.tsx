@@ -28,7 +28,7 @@ function getHashParams(url: string) {
     if (!part) return;
     const [rawKey, ...rawValue] = part.split('=');
     if (!rawKey) return;
-    params[decodeURIComponent(rawKey)] = decodeURIComponent(rawValue.join('=').replace(/\\+/g, ' '));
+    params[decodeURIComponent(rawKey)] = decodeURIComponent(rawValue.join('=').replace(/\+/g, ' '));
   });
   return params;
 }
@@ -68,18 +68,42 @@ export default function RootLayout() {
     const handleAuthUrl = async (url: string | null) => {
       if (!url || !url.includes('reset-password')) return;
       const params = getHashParams(url);
+
+      if (params.error) {
+        router.replace('/(auth)/reset-password?recoveryError=expired' as any);
+        return;
+      }
+
+      if (params.code) {
+        const { data, error: exchangeError } = await supabase.auth.exchangeCodeForSession(params.code);
+        if (exchangeError || !data.session) {
+          console.error('Password recovery PKCE error:', exchangeError);
+          router.replace('/(auth)/reset-password?recoveryError=expired' as any);
+          return;
+        }
+        if (mounted) {
+          setSession(data.session);
+          router.replace('/(auth)/reset-password' as any);
+        }
+        return;
+      }
+
       const accessToken = params.access_token;
       const refreshToken = params.refresh_token;
-      if (!accessToken || !refreshToken) return;
+      if (!accessToken || !refreshToken) {
+        router.replace('/(auth)/reset-password?recoveryError=expired' as any);
+        return;
+      }
       const { data, error: sessionError } = await supabase.auth.setSession({
         access_token: accessToken,
         refresh_token: refreshToken,
       });
-      if (sessionError) {
+      if (sessionError || !data.session) {
         console.error('Password recovery session error:', sessionError);
+        router.replace('/(auth)/reset-password?recoveryError=expired' as any);
         return;
       }
-      if (mounted && data.session) {
+      if (mounted) {
         setSession(data.session);
         router.replace('/(auth)/reset-password' as any);
       }
