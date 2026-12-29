@@ -8,7 +8,6 @@
     "icon": "./assets/icon.png",
     "scheme": "rivorider",
     "userInterfaceStyle": "automatic",
-    "newArchEnabled": true,
     "ios": {
       "icon": "./assets/icon.png"
     },

@@ -4,13 +4,12 @@ import { useFonts } from 'expo-font';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
-import { getMessaging, getInitialNotification, onMessage, onNotificationOpenedApp } from '@react-native-firebase/messaging';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ThemeProvider } from '../context/ThemeContext';
 import AnimatedSplash from '../../components/splash/AnimatedSplash';
 import { supabase } from '../lib/supabase';
 import {
-  ensureRiderBackgroundHandler,
+  attachRiderNotificationListeners,
   extractRiderNotificationPayload,
   isSafeActionUrl,
   registerRiderPushToken,
@@ -133,9 +132,6 @@ export default function RootLayout() {
   }, [router]);
 
   useEffect(() => {
-    let unsubscribeMessage: (() => void) | undefined;
-    let unsubscribeOpened: (() => void) | undefined;
-
     const navigateToActionUrl = (actionUrl: string | null) => {
       if (!actionUrl || !isSafeActionUrl(actionUrl)) return;
       if (actionUrl.startsWith('/')) {
@@ -153,20 +149,15 @@ export default function RootLayout() {
       navigateToActionUrl(payload.actionUrl);
     };
 
-    try {
-      ensureRiderBackgroundHandler();
-      const messaging = getMessaging();
-      unsubscribeOpened = onNotificationOpenedApp(messaging, openNotificationTarget);
-      getInitialNotification(messaging).then((message) => {
-        if (!message) return;
+    return attachRiderNotificationListeners({
+      onNotificationOpened: openNotificationTarget,
+      onInitialNotification: (message) => {
         const payload = extractRiderNotificationPayload(message);
         if (payload.actionUrl) {
           pendingActionUrlRef.current = payload.actionUrl;
         }
-      }).catch((notificationError) => {
-        console.warn('Unable to read initial rider notification:', notificationError);
-      });
-      unsubscribeMessage = onMessage(messaging, (message) => {
+      },
+      onForegroundMessage: (message) => {
         const payload = extractRiderNotificationPayload(message);
         if (
           payload.notificationId &&
@@ -182,15 +173,8 @@ export default function RootLayout() {
             ]
           : [{ text: 'OK', style: 'cancel' as const }];
         Alert.alert(payload.title, payload.body, buttons);
-      });
-    } catch (notificationError) {
-      console.warn('Rider FCM notification listeners are unavailable:', notificationError);
-    }
-
-    return () => {
-      unsubscribeMessage?.();
-      unsubscribeOpened?.();
-    };
+      },
+    });
   }, [router]);
 
   useEffect(() => {

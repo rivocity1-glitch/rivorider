@@ -28,5 +28,8 @@ android/app/*
 
 # Never commit local Android signing credentials
 android/key.properties
+key.properties
 *.jks
 *.keystore
+*.pem
+signing-passwords*
