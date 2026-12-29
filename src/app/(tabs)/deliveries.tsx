@@ -1,5 +1,6 @@
 // src/app/(tabs)/deliveries.tsx
 import { Ionicons } from '@expo/vector-icons';
+import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { useEffect, useRef, useState } from 'react';
 import QRCode from 'react-native-qrcode-svg';
@@ -7,6 +8,7 @@ import {
   ActivityIndicator,
   Alert,
   Animated,
+  AppState,
   Linking,
   Modal,
   Platform,
@@ -20,6 +22,15 @@ import {
 import { COLORS, useTheme } from '../../context/ThemeContext';
 import { supabase } from '../../lib/supabase';
 import { navigateToVendor, navigateToVendorFromCustomer, navigateFromRiderToCustomer, previewVendorToCustomer } from '../../lib/customerNavigation';
+import {
+  DEFAULT_RIVO_UPI_ID,
+  RIVO_PAYEE_NAME,
+  UPI_QR_EXPIRY_SECONDS,
+  buildRiderUpiPaymentUri,
+  formatUpiCountdown,
+  generateRiderUpiTxnRef,
+  type RiderUpiLifecycleState,
+} from '../../lib/upiCollection';
 
 const RUPEE = String.fromCharCode(0x20B9);
 
@@ -83,9 +94,16 @@ export default function DeliveriesScreen() {
   const [modalVisible, setModalVisible] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'upi'>('cash');
-  const [rivoUpiId, setRivoUpiId] = useState('');
+  const [rivoUpiId, setRivoUpiId] = useState(DEFAULT_RIVO_UPI_ID);
   const [amountReceived, setAmountReceived] = useState('');
   const [transactionRef, setTransactionRef] = useState('');
+  const [upiTxnRef, setUpiTxnRef] = useState('');
+  const [upiExpiresAtMs, setUpiExpiresAtMs] = useState(0);
+  const [upiSecondsLeft, setUpiSecondsLeft] = useState(UPI_QR_EXPIRY_SECONDS);
+  const [upiLifecycle, setUpiLifecycle] = useState<RiderUpiLifecycleState>('PENDING');
+  const [upiCopied, setUpiCopied] = useState(false);
+  const [upiConfirmedByRider, setUpiConfirmedByRider] = useState(false);
+  const collectionLockRef = useRef(false);
   const [submitting, setSubmitting] = useState(false);
   const [issueModalVisible, setIssueModalVisible] = useState(false);
   const [issueModalType, setIssueModalType] = useState<'delay' | 'return'>('delay');
@@ -152,7 +170,7 @@ export default function DeliveriesScreen() {
 
       const config = (data?.setting_value || {}) as Record<string, any>;
       const upiId = String(config?.paymentDetails?.upiId || '').trim();
-      if (!cancelled) setRivoUpiId(upiId);
+      if (!cancelled) setRivoUpiId(upiId || DEFAULT_RIVO_UPI_ID);
     };
 
     loadPlatformUpiId().catch(error => {
@@ -769,28 +787,107 @@ setOrders(parsedOrders);
     }
   };
 
+  const startFreshUpiAttempt = (orderNumber: string) => {
+    const freshRef = generateRiderUpiTxnRef(orderNumber);
+    setUpiTxnRef(freshRef);
+    setUpiExpiresAtMs(Date.now() + UPI_QR_EXPIRY_SECONDS * 1000);
+    setUpiSecondsLeft(UPI_QR_EXPIRY_SECONDS);
+    setUpiLifecycle('PENDING');
+    setUpiCopied(false);
+    setUpiConfirmedByRider(false);
+  };
+
+  useEffect(() => {
+    if (!modalVisible || paymentMethod !== 'upi' || !upiExpiresAtMs) return;
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((upiExpiresAtMs - Date.now()) / 1000));
+      setUpiSecondsLeft(remaining);
+      if (remaining === 0) {
+        setUpiLifecycle((prev) => (prev === 'AWAITING_VERIFICATION' ? prev : 'EXPIRED'));
+      }
+    };
+    tick();
+    const interval = setInterval(tick, 1000);
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') tick();
+    });
+    return () => {
+      clearInterval(interval);
+      sub.remove();
+    };
+  }, [modalVisible, paymentMethod, upiExpiresAtMs]);
+
   const openCompletionModal = (order: Order) => {
     setSelectedOrder(order);
-    setPaymentMethod(String(order.payment_status || '').toLowerCase() === 'paid' ? 'upi' : 'cash');
+    const isAlreadyPaid = String(order.payment_status || '').toLowerCase() === 'paid';
+    setPaymentMethod(isAlreadyPaid ? 'upi' : 'cash');
     setAmountReceived('');
     setTransactionRef('');
+    setUpiCopied(false);
+    setUpiConfirmedByRider(false);
+    if (!isAlreadyPaid) {
+      startFreshUpiAttempt(order.order_number);
+    } else {
+      setUpiTxnRef('');
+      setUpiExpiresAtMs(0);
+      setUpiLifecycle('VERIFIED');
+    }
     setModalVisible(true);
   };
 
-  const upiQrValue = selectedOrder && rivoUpiId
-    ? 'upi://pay?pa=' + encodeURIComponent(rivoUpiId)
-      + '&pn=' + encodeURIComponent('RivoCity')
-      + '&am=' + Number(selectedOrder.total_amount || 0).toFixed(2)
-      + '&cu=INR'
-      + '&tn=' + encodeURIComponent('RivoCity Order ' + selectedOrder.order_number)
-    : '';
+  const handleSelectUpiMethod = () => {
+    setPaymentMethod('upi');
+    if (selectedOrder && (!upiTxnRef || upiLifecycle === 'EXPIRED')) {
+      startFreshUpiAttempt(selectedOrder.order_number);
+    }
+  };
+
+  const handleCopyUpiId = async () => {
+    const targetVpa = rivoUpiId || DEFAULT_RIVO_UPI_ID;
+    await Clipboard.setStringAsync(targetVpa);
+    setUpiCopied(true);
+    setTimeout(() => setUpiCopied(false), 2000);
+  };
+
+  const upiQrValue = (() => {
+    if (!selectedOrder || !rivoUpiId || !upiTxnRef || upiLifecycle === 'EXPIRED') return '';
+    try {
+      return buildRiderUpiPaymentUri({
+        payeeVpa: rivoUpiId,
+        payeeName: RIVO_PAYEE_NAME,
+        amount: Number(selectedOrder.total_amount || 0),
+        orderNumber: selectedOrder.order_number,
+        txnRef: upiTxnRef,
+      });
+    } catch {
+      return '';
+    }
+  })();
+
+  const handleOpenUpiAppFromRider = async () => {
+    if (!upiQrValue || upiLifecycle === 'EXPIRED') return;
+    try {
+      const canOpen = await Linking.canOpenURL(upiQrValue);
+      if (!canOpen) {
+        Alert.alert(
+          'No UPI App Available',
+          'Ask the customer to scan this QR code directly from Google Pay, PhonePe, or Paytm on their phone.',
+        );
+        return;
+      }
+      setUpiLifecycle('PAYMENT_INITIATED');
+      await Linking.openURL(upiQrValue);
+    } catch {
+      Alert.alert('Unable to Open UPI App', 'Please have the customer scan the QR code directly.');
+    }
+  };
 
   const handleCompleteDelivery = async () => {
     if (!selectedOrder || !currentRiderId) {
       Alert.alert('Unable to complete', 'Rider session or selected order is missing. Please refresh and try again.');
       return;
     }
-    if (submitting) return;
+    if (submitting || collectionLockRef.current) return;
 
     const totalAmount = Number(selectedOrder.total_amount);
     if (!Number.isFinite(totalAmount) || totalAmount <= 0) {
@@ -815,14 +912,28 @@ setOrders(parsedOrders);
       changeReturnedNum = cashReceivedNum - totalAmount;
     }
 
-    if (!orderAlreadyPaid && paymentMethod === 'upi' && !transactionRef.trim()) {
-      Alert.alert('UPI reference required', 'Verify the successful payment in the customer’s UPI app, then enter its transaction reference before completing this order.');
-      return;
+    if (!orderAlreadyPaid && paymentMethod === 'upi') {
+      if (upiLifecycle === 'EXPIRED') {
+        Alert.alert('QR Expired', 'This QR code has expired. Tap Generate Fresh QR before collecting payment.');
+        return;
+      }
+      if (!transactionRef.trim()) {
+        Alert.alert('UPI reference required', 'Confirm the payment in the customer’s UPI app and enter the UTR/transaction reference before recording collection.');
+        return;
+      }
+      if (!upiConfirmedByRider) {
+        Alert.alert('Confirmation required', 'Please confirm you personally checked that the UPI payment completed for the exact order amount.');
+        return;
+      }
     }
 
+    collectionLockRef.current = true;
     try {
       setSubmitting(true);
       const nowIso = new Date().toISOString();
+      const recordedRef = !orderAlreadyPaid && paymentMethod === 'upi'
+        ? transactionRef.trim()
+        : null;
       const collectionPayload = {
         order_id: selectedOrder.id,
         rider_id: currentRiderId,
@@ -830,7 +941,10 @@ setOrders(parsedOrders);
         order_amount: totalAmount,
         amount_received: orderAlreadyPaid ? 0 : totalAmount,
         change_returned: paymentMethod === 'cash' && !orderAlreadyPaid ? changeReturnedNum : 0,
-        transaction_reference: !orderAlreadyPaid && paymentMethod === 'upi' ? transactionRef.trim() : null,
+        transaction_reference: recordedRef,
+        notes: !orderAlreadyPaid && paymentMethod === 'upi'
+          ? `UPI QR ref=${upiTxnRef}; UTR=${recordedRef}; awaiting_verification`
+          : null,
         rider_earning: Number(selectedOrder.rider_earning || 0),
         rivo_margin: 0,
         status: 'returning_to_store',
@@ -840,21 +954,38 @@ setOrders(parsedOrders);
 
       const { data: existingCollection, error: existingCollectionError } = await supabase
         .from('rider_collections')
-        .select('id')
+        .select('id, amount_received, collection_method')
         .eq('order_id', selectedOrder.id)
         .maybeSingle();
       if (existingCollectionError) throw existingCollectionError;
+
+      // Prevent duplicate collection if a collection record already captured the full amount.
+      if (
+        existingCollection?.id &&
+        Number(existingCollection.amount_received || 0) >= totalAmount &&
+        existingCollection.collection_method
+      ) {
+        throw new Error('Payment has already been recorded for this order. Refresh deliveries to avoid duplicate collection.');
+      }
 
       const collectionWrite = existingCollection?.id
         ? await supabase.from('rider_collections').update(collectionPayload).eq('id', existingCollection.id)
         : await supabase.from('rider_collections').insert(collectionPayload);
       if (collectionWrite.error) throw collectionWrite.error;
 
+      // SECURITY: UPI QR has no automated bank verification yet — keep orders.payment_status = 'pending'
+      // (awaiting verification/reconciliation) rather than falsely marking it 'paid'.
+      const nextPaymentStatus = orderAlreadyPaid
+        ? 'paid'
+        : paymentMethod === 'cash'
+          ? 'paid'
+          : 'pending';
+
       const { data: updatedOrder, error: orderUpdateError } = await supabase
         .from('orders')
         .update({
           order_status: 'delivered',
-          payment_status: 'paid',
+          payment_status: nextPaymentStatus,
           collection_method: orderAlreadyPaid ? 'prepaid' : paymentMethod,
           cash_received: !orderAlreadyPaid && paymentMethod === 'cash' ? cashReceivedNum : 0,
           change_returned: !orderAlreadyPaid && paymentMethod === 'cash' ? changeReturnedNum : 0,
@@ -870,8 +1001,8 @@ setOrders(parsedOrders);
       const trackingRemarks = orderAlreadyPaid
         ? 'Delivery completed by rider. Order was already paid online.'
         : paymentMethod === 'upi'
-          ? 'Delivery completed. UPI payment collected; reference: ' + transactionRef.trim() + '.'
-          : 'Delivery completed. Cash received: ' + cashReceivedNum.toFixed(2) + '; change returned: ' + changeReturnedNum.toFixed(2) + '.';
+          ? `Delivery completed. UPI QR collection recorded (UTR: ${recordedRef}; QR ref: ${upiTxnRef}); awaiting payment verification.`
+          : `Delivery completed. Cash received: ${cashReceivedNum.toFixed(2)}; change returned: ${changeReturnedNum.toFixed(2)}.`;
       const { error: trackingError } = await supabase.from('order_tracking').insert({
         order_id: selectedOrder.id,
         status: 'delivered',
@@ -880,17 +1011,26 @@ setOrders(parsedOrders);
       });
       if (trackingError) console.warn('Delivery tracking entry was not saved:', trackingError);
 
+      if (!orderAlreadyPaid && paymentMethod === 'upi') {
+        setUpiLifecycle('AWAITING_VERIFICATION');
+      }
       setModalVisible(false);
       setSelectedOrder(null);
       setAmountReceived('');
       setTransactionRef('');
-      showSuccessToast('Order completed successfully');
+      setUpiConfirmedByRider(false);
+      showSuccessToast(
+        !orderAlreadyPaid && paymentMethod === 'upi'
+          ? 'Delivery completed — UPI awaiting verification'
+          : 'Order completed successfully',
+      );
       await fetchRiderOrders();
     } catch (error: any) {
       console.error('Error completing delivery:', error);
       const detail = error?.message || error?.details || 'Unknown Supabase error';
       Alert.alert('Could not complete order', detail);
     } finally {
+      collectionLockRef.current = false;
       setSubmitting(false);
     }
   };
@@ -983,7 +1123,11 @@ setOrders(parsedOrders);
   };
 
   const orderIsPaidForButton = selectedOrder && String(selectedOrder.payment_status || '').toLowerCase() === 'paid';
-  const isSubmitDisabled = paymentMethod === 'cash' ? (!selectedOrder || (!orderIsPaidForButton && !receivedInputValid())) : (!selectedOrder || (!orderIsPaidForButton && !transactionRef.trim()));
+  const isSubmitDisabled = orderIsPaidForButton
+    ? !selectedOrder
+    : paymentMethod === 'cash'
+      ? !selectedOrder || !receivedInputValid()
+      : !selectedOrder || upiLifecycle === 'EXPIRED' || !transactionRef.trim() || !upiConfirmedByRider;
 
   return (
     <View style={{ flex: 1, backgroundColor: theme.bg }}>
@@ -1492,88 +1636,168 @@ setOrders(parsedOrders);
       <Modal animationType="slide" transparent={true} visible={modalVisible} onRequestClose={() => setModalVisible(false)}>
         <View style={styles.modalOverlay}>
           <TouchableOpacity style={styles.modalDismissArea} activeOpacity={1} onPress={() => setModalVisible(false)} />
-          <View style={[styles.bottomSheetContainer, { backgroundColor: theme.cardBg }]}>
-            <View style={[styles.modalKnob, { backgroundColor: theme.border }]} />
-            <Text style={[styles.modalTitle, { color: theme.text }]}>Complete Delivery</Text>
-            <Text style={[styles.modalSubtitle, { color: theme.textMuted }]}>Order #{selectedOrder?.order_number}</Text>
+          <View style={[styles.bottomSheetContainer, { backgroundColor: theme.cardBg, maxHeight: '92%' }]}>
+            <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+              <View style={[styles.modalKnob, { backgroundColor: theme.border }]} />
+              <Text style={{ textAlign: 'center', fontSize: 12, fontWeight: '800', letterSpacing: 1, color: COLORS.emeraldGreen, textTransform: 'uppercase', marginBottom: 4 }}>
+                RivoCity Payment Collection
+              </Text>
+              <Text style={[styles.modalTitle, { color: theme.text }]}>
+                {orderIsPaidForButton ? 'Complete Handover' : 'Collect Payment'}
+              </Text>
+              <Text style={[styles.modalSubtitle, { color: theme.textMuted }]}>
+                Order #{selectedOrder?.order_number}
+                {selectedOrder?.customer?.customer_name ? ` · ${selectedOrder.customer.customer_name}` : ''}
+              </Text>
 
-            <View style={[styles.modalSummaryRow, { backgroundColor: theme.bg, borderColor: theme.border }]}>
-              <Text style={[styles.modalSummaryLabel, { color: theme.textMuted }]}>Order Total</Text>
-              <Text style={[styles.modalSummaryValue, { color: COLORS.emeraldGreen }]}>{RUPEE}{selectedOrder?.total_amount}</Text>
-            </View>
+              <View style={[styles.modalSummaryRow, { backgroundColor: theme.bg, borderColor: theme.border }]}>
+                <Text style={[styles.modalSummaryLabel, { color: theme.textMuted }]}>
+                  {orderIsPaidForButton ? 'Order Total (Already Paid)' : 'Amount To Collect'}
+                </Text>
+                <Text style={[styles.modalSummaryValue, { color: COLORS.emeraldGreen }]}>{RUPEE}{Number(selectedOrder?.total_amount || 0).toFixed(2)}</Text>
+              </View>
 
-            <Text style={[styles.fieldLabel, { color: theme.text }]}>Payment Collected Via</Text>
-            <View style={styles.methodSelector}>
-              <TouchableOpacity activeOpacity={0.8} style={[styles.methodTab, { borderColor: theme.border, backgroundColor: theme.cardBg }, paymentMethod === 'cash' && { backgroundColor: COLORS.jetBlack, borderColor: COLORS.jetBlack }]} onPress={() => setPaymentMethod('cash')}>
-                <Ionicons name="cash-outline" size={18} color={paymentMethod === 'cash' ? COLORS.white : theme.textMuted} style={{ marginRight: 6 }} />
-                <Text style={[styles.methodTabText, { color: theme.textMuted }, paymentMethod === 'cash' && { color: COLORS.white }]}>Cash</Text>
+              {orderIsPaidForButton ? (
+                <View style={[styles.formContainer, { padding: 16, borderRadius: 16, borderWidth: 1, borderColor: '#BBF7D0', backgroundColor: '#F0FDF4' }]}>
+                  <Text style={{ fontSize: 14, fontWeight: '800', color: '#166534' }}>Already Paid Online</Text>
+                  <Text style={{ fontSize: 12, color: '#166534', marginTop: 4 }}>
+                    Do not collect cash or show a QR code for this order. Tap Confirm & Complete after handing over the order.
+                  </Text>
+                </View>
+              ) : (
+                <>
+                  <Text style={[styles.fieldLabel, { color: theme.text }]}>Payment Collected Via</Text>
+                  <View style={styles.methodSelector}>
+                    <TouchableOpacity activeOpacity={0.8} style={[styles.methodTab, { borderColor: theme.border, backgroundColor: theme.cardBg }, paymentMethod === 'cash' && { backgroundColor: COLORS.jetBlack, borderColor: COLORS.jetBlack }]} onPress={() => setPaymentMethod('cash')}>
+                      <Ionicons name="cash-outline" size={18} color={paymentMethod === 'cash' ? COLORS.white : theme.textMuted} style={{ marginRight: 6 }} />
+                      <Text style={[styles.methodTabText, { color: theme.textMuted }, paymentMethod === 'cash' && { color: COLORS.white }]}>Cash</Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity activeOpacity={0.8} style={[styles.methodTab, { borderColor: theme.border, backgroundColor: theme.cardBg }, paymentMethod === 'upi' && { backgroundColor: COLORS.jetBlack, borderColor: COLORS.jetBlack }]} onPress={handleSelectUpiMethod}>
+                      <Ionicons name="qr-code-outline" size={18} color={paymentMethod === 'upi' ? COLORS.white : theme.textMuted} style={{ marginRight: 6 }} />
+                      <Text style={[styles.methodTabText, { color: theme.textMuted }, paymentMethod === 'upi' && { color: COLORS.white }]}>UPI QR</Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  {paymentMethod === 'cash' ? (
+                    <View style={styles.formContainer}>
+                      <View style={[styles.summaryMetricCard, { backgroundColor: theme.bg, borderColor: theme.border }]}>
+                        <View style={styles.summaryMetricItem}>
+                          <Text style={[styles.summaryMetricLabelText, { color: theme.textMuted }]}>Order Total</Text>
+                          <Text style={[styles.summaryMetricValueText, { color: theme.text }]}>{RUPEE}{selectedOrder?.total_amount || 0}</Text>
+                        </View>
+                        <View style={styles.summaryMetricItem}>
+                          <Text style={[styles.summaryMetricLabelText, { color: theme.textMuted }]}>Received</Text>
+                          <Text style={[styles.summaryMetricValueText, { color: COLORS.emeraldGreen }]}>{RUPEE}{amountReceived ? parseFloat(amountReceived) || 0 : 0}</Text>
+                        </View>
+                        <View style={styles.summaryMetricItem}>
+                          <Text style={[styles.summaryMetricLabelText, { color: theme.textMuted }]}>Change</Text>
+                          <Text style={[styles.summaryMetricValueText, { color: COLORS.danger }]}>{RUPEE}{calculatedChange().toFixed(0)}</Text>
+                        </View>
+                      </View>
+
+                      <Text style={[styles.fieldLabel, { color: theme.text }]}>Amount Received ({RUPEE})</Text>
+                      <TextInput style={[styles.modalInput, { backgroundColor: theme.bg, borderColor: theme.border, color: theme.text }]} keyboardType="numeric" placeholder="Enter cash given by customer" placeholderTextColor={theme.textMuted} value={amountReceived} onChangeText={(val) => setAmountReceived(val)} />
+                      {amountReceived !== '' && !receivedInputValid() && <Text style={styles.validationErrorBannerText}>Received cash amount cannot be less than the total order billing rate.</Text>}
+                      <View style={styles.actionChipRowContainer}>
+                        <TouchableOpacity activeOpacity={0.8} style={[styles.exactAmountOptionBtn, { backgroundColor: COLORS.emeraldGreen }]} onPress={() => { if (selectedOrder) setAmountReceived(selectedOrder.total_amount.toString()); }}>
+                          <Text style={styles.exactAmountOptionBtnText}>Customer Gave Exact Amount</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  ) : (
+                    <View style={styles.formContainer}>
+                      <View style={[styles.upiScreenContainer, { backgroundColor: theme.bg, borderColor: theme.border }]}>
+                        <View style={{ paddingHorizontal: 10, paddingVertical: 4, borderRadius: 99, backgroundColor: upiLifecycle === 'EXPIRED' ? '#FEE2E2' : upiLifecycle === 'PAYMENT_INITIATED' ? '#DBEAFE' : '#FEF3C7', marginBottom: 8 }}>
+                          <Text style={{ fontSize: 10, fontWeight: '800', color: upiLifecycle === 'EXPIRED' ? '#991B1B' : upiLifecycle === 'PAYMENT_INITIATED' ? '#1E40AF' : '#92400E', letterSpacing: 0.6 }}>
+                            {upiLifecycle === 'EXPIRED' ? 'QR EXPIRED' : upiLifecycle === 'PAYMENT_INITIATED' ? 'PAYMENT INITIATED' : 'AWAITING PAYMENT CONFIRMATION'}
+                          </Text>
+                        </View>
+
+                        <Text style={[styles.upiAmountLabel, { color: theme.textMuted }]}>Exact Amount To Collect (Locked)</Text>
+                        <Text style={[styles.upiAmountValue, { color: COLORS.emeraldGreen, marginBottom: 4 }]}>{RUPEE}{Number(selectedOrder?.total_amount || 0).toFixed(2)}</Text>
+                        <Text style={{ fontSize: 11, color: theme.textMuted, marginBottom: 14 }}>Ref: {upiTxnRef || '—'}</Text>
+
+                        <View style={[styles.qrContainerBox, { backgroundColor: '#FFFFFF', borderColor: theme.border }]}>
+                          {upiLifecycle === 'EXPIRED' ? (
+                            <View style={{ alignItems: 'center', padding: 16, gap: 8 }}>
+                              <Ionicons name="time-outline" size={36} color={COLORS.danger} />
+                              <Text style={{ fontSize: 14, fontWeight: '800', color: COLORS.danger }}>QR Code Expired</Text>
+                              <TouchableOpacity activeOpacity={0.8} style={{ backgroundColor: COLORS.jetBlack, borderRadius: 10, paddingHorizontal: 16, paddingVertical: 9 }} onPress={() => selectedOrder && startFreshUpiAttempt(selectedOrder.order_number)}>
+                                <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '700' }}>Generate Fresh QR</Text>
+                              </TouchableOpacity>
+                            </View>
+                          ) : upiQrValue ? (
+                            <QRCode value={upiQrValue} size={230} backgroundColor="#FFFFFF" color="#000000" />
+                          ) : (
+                            <Text style={[styles.upiHelperNoteText, { color: theme.textMuted, padding: 16 }]}>UPI collection is not configured. Please choose cash or contact support.</Text>
+                          )}
+                        </View>
+
+                        {upiLifecycle !== 'EXPIRED' && (
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 12 }}>
+                            <Text style={{ fontSize: 12, fontWeight: '700', color: theme.textMuted }}>
+                              Expires in {formatUpiCountdown(upiSecondsLeft)}
+                            </Text>
+                            <TouchableOpacity activeOpacity={0.8} onPress={() => selectedOrder && startFreshUpiAttempt(selectedOrder.order_number)}>
+                              <Text style={{ fontSize: 12, fontWeight: '700', color: COLORS.emeraldGreen }}>Generate Fresh QR</Text>
+                            </TouchableOpacity>
+                          </View>
+                        )}
+
+                        <View style={styles.upiDetailsMetaBox}>
+                          <View style={styles.upiMetaRowItem}>
+                            <Text style={[styles.upiMetaLabelText, { color: theme.textMuted }]}>Receiver</Text>
+                            <Text style={[styles.upiMetaValueText, { color: theme.text }]}>{RIVO_PAYEE_NAME}</Text>
+                          </View>
+                          <View style={styles.upiMetaRowItem}>
+                            <Text style={[styles.upiMetaLabelText, { color: theme.textMuted }]}>UPI ID</Text>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                              <Text style={[styles.upiMetaValueText, { color: theme.text }]}>{rivoUpiId || 'Not configured'}</Text>
+                              <TouchableOpacity activeOpacity={0.8} onPress={() => void handleCopyUpiId()} style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, backgroundColor: COLORS.jetBlack }}>
+                                <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '700' }}>{upiCopied ? 'Copied' : 'Copy'}</Text>
+                              </TouchableOpacity>
+                            </View>
+                          </View>
+                        </View>
+
+                        <Text style={[styles.upiHelperNoteText, { color: theme.textMuted }]}>
+                          Ask the customer to scan this QR using their UPI app and complete the payment.
+                        </Text>
+
+                        {upiLifecycle !== 'EXPIRED' && upiQrValue ? (
+                          <TouchableOpacity activeOpacity={0.8} style={{ marginTop: 12, paddingVertical: 8, paddingHorizontal: 14, borderRadius: 10, borderWidth: 1, borderColor: theme.border }} onPress={() => void handleOpenUpiAppFromRider()}>
+                            <Text style={{ fontSize: 12, fontWeight: '700', color: theme.text }}>Open Compatible UPI App</Text>
+                          </TouchableOpacity>
+                        ) : null}
+                      </View>
+
+                      <Text style={[styles.fieldLabel, { color: theme.text, marginTop: 14 }]}>UPI Transaction Reference / UTR *</Text>
+                      <TextInput style={[styles.modalInput, { backgroundColor: theme.bg, borderColor: theme.border, color: theme.text }]} placeholder="Enter UTR from customer's confirmed payment" placeholderTextColor={theme.textMuted} value={transactionRef} onChangeText={setTransactionRef} />
+
+                      <TouchableOpacity
+                        activeOpacity={0.8}
+                        onPress={() => setUpiConfirmedByRider((prev) => !prev)}
+                        style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10, marginTop: 12, padding: 10, borderRadius: 12, backgroundColor: theme.bg, borderWidth: 1, borderColor: upiConfirmedByRider ? COLORS.emeraldGreen : theme.border }}
+                      >
+                        <Ionicons name={upiConfirmedByRider ? 'checkbox' : 'square-outline'} size={20} color={upiConfirmedByRider ? COLORS.emeraldGreen : theme.textMuted} />
+                        <Text style={{ flex: 1, fontSize: 11, color: theme.text, lineHeight: 16 }}>
+                          I checked that payment of <Text style={{ fontWeight: '800' }}>{RUPEE}{Number(selectedOrder?.total_amount || 0).toFixed(2)}</Text> succeeded (not just a screenshot). I understand automated bank verification is not yet connected, so this order stays awaiting reconciliation.
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  )}
+                </>
+              )}
+
+              <TouchableOpacity activeOpacity={0.8} style={[styles.submitButton, { backgroundColor: COLORS.emeraldGreen }, isSubmitDisabled && { backgroundColor: COLORS.emeraldGreen, opacity: 0.4 }]} disabled={submitting || isSubmitDisabled} onPress={handleCompleteDelivery}>
+                {submitting ? <ActivityIndicator size="small" color={COLORS.white} /> : <Text style={styles.submitButtonText}>{orderIsPaidForButton ? 'Confirm Handover' : paymentMethod === 'upi' ? 'Record UPI Collection (Awaiting Verification)' : 'Confirm Cash & Complete'}</Text>}
               </TouchableOpacity>
 
-              <TouchableOpacity activeOpacity={0.8} style={[styles.methodTab, { borderColor: theme.border, backgroundColor: theme.cardBg }, paymentMethod === 'upi' && { backgroundColor: COLORS.jetBlack, borderColor: COLORS.jetBlack }]} onPress={() => setPaymentMethod('upi')}>
-                <Ionicons name="qr-code-outline" size={18} color={paymentMethod === 'upi' ? COLORS.white : theme.textMuted} style={{ marginRight: 6 }} />
-                <Text style={[styles.methodTabText, { color: theme.textMuted }, paymentMethod === 'upi' && { color: COLORS.white }]}>UPI</Text>
+              <TouchableOpacity activeOpacity={0.8} style={{ height: 46, borderRadius: 99, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: theme.border, marginTop: 10 }} onPress={() => setModalVisible(false)}>
+                <Text style={{ color: theme.textMuted, fontSize: 14, fontWeight: '700' }}>Cancel Collection</Text>
               </TouchableOpacity>
-            </View>
-
-            {paymentMethod === 'cash' ? (
-              <View style={styles.formContainer}>
-                <View style={[styles.summaryMetricCard, { backgroundColor: theme.bg, borderColor: theme.border }]}>
-                  <View style={styles.summaryMetricItem}>
-                    <Text style={[styles.summaryMetricLabelText, { color: theme.textMuted }]}>Order Total</Text>
-                    <Text style={[styles.summaryMetricValueText, { color: theme.text }]}>{RUPEE}{selectedOrder?.total_amount || 0}</Text>
-                  </View>
-                  <View style={styles.summaryMetricItem}>
-                    <Text style={[styles.summaryMetricLabelText, { color: theme.textMuted }]}>Received</Text>
-                    <Text style={[styles.summaryMetricValueText, { color: COLORS.emeraldGreen }]}>{RUPEE}{amountReceived ? parseFloat(amountReceived) || 0 : 0}</Text>
-                  </View>
-                  <View style={styles.summaryMetricItem}>
-                    <Text style={[styles.summaryMetricLabelText, { color: theme.textMuted }]}>Change</Text>
-                    <Text style={[styles.summaryMetricValueText, { color: COLORS.danger }]}>{RUPEE}{calculatedChange().toFixed(0)}</Text>
-                  </View>
-                </View>
-
-                <Text style={[styles.fieldLabel, { color: theme.text }]}>Amount Received ({RUPEE})</Text>
-                <TextInput style={[styles.modalInput, { backgroundColor: theme.bg, borderColor: theme.border, color: theme.text }]} keyboardType="numeric" placeholder="Enter cash given by customer" placeholderTextColor={theme.textMuted} value={amountReceived} onChangeText={(val) => setAmountReceived(val)} />
-                {amountReceived !== '' && !receivedInputValid() && <Text style={styles.validationErrorBannerText}>Received cash amount cannot be less than the total order billing rate.</Text>}
-                <View style={styles.actionChipRowContainer}>
-                  <TouchableOpacity activeOpacity={0.8} style={[styles.exactAmountOptionBtn, { backgroundColor: COLORS.emeraldGreen }]} onPress={() => { if (selectedOrder) setAmountReceived(selectedOrder.total_amount.toString()); }}>
-                    <Text style={styles.exactAmountOptionBtnText}>Customer Gave Exact Amount</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-            ) : (
-              <View style={styles.formContainer}>
-                <View style={[styles.upiScreenContainer, { backgroundColor: theme.bg, borderColor: theme.border }]}>
-                  <Text style={[styles.upiAmountLabel, { color: theme.textMuted }]}>Amount To Collect</Text>
-                  <Text style={[styles.upiAmountValue, { color: COLORS.emeraldGreen }]}>{RUPEE}{selectedOrder?.total_amount}</Text>
-                  <View style={[styles.qrContainerBox, { backgroundColor: '#FFFFFF', borderColor: theme.border }]}>
-                    {rivoUpiId ? (
-                      <QRCode value={upiQrValue} size={220} backgroundColor="#FFFFFF" color="#000000" />
-                    ) : (
-                      <Text style={[styles.upiHelperNoteText, { color: theme.textMuted, padding: 16 }]}>UPI collection is not configured. Please choose cash or contact support.</Text>
-                    )}
-                  </View>
-                  <View style={styles.upiDetailsMetaBox}>
-                    <View style={styles.upiMetaRowItem}>
-                      <Text style={[styles.upiMetaLabelText, { color: theme.textMuted }]}>Receiver</Text>
-                      <Text style={[styles.upiMetaValueText, { color: theme.text }]}>RivoCity</Text>
-                    </View>
-                    <View style={styles.upiMetaRowItem}>
-                      <Text style={[styles.upiMetaLabelText, { color: theme.textMuted }]}>UPI ID</Text>
-                      <Text style={[styles.upiMetaValueText, { color: theme.text }]}>{rivoUpiId || 'Not configured'}</Text>
-                    </View>
-                  </View>
-                  <Text style={[styles.upiHelperNoteText, { color: theme.textMuted }]}>"Ask the customer to scan this QR using any UPI app."</Text>
-                </View>
-
-                <Text style={[styles.fieldLabel, { color: theme.text, marginTop: 16 }]}>UPI Transaction Reference</Text>
-                <TextInput style={[styles.modalInput, { backgroundColor: theme.bg, borderColor: theme.border, color: theme.text }]} placeholder="Enter transaction reference number" placeholderTextColor={theme.textMuted} value={transactionRef} onChangeText={setTransactionRef} />
-              </View>
-            )}
-
-            <TouchableOpacity activeOpacity={0.8} style={[styles.submitButton, { backgroundColor: COLORS.emeraldGreen }, isSubmitDisabled && { backgroundColor: COLORS.emeraldGreen, opacity: 0.4 }]} disabled={submitting || isSubmitDisabled} onPress={handleCompleteDelivery}>
-              {submitting ? <ActivityIndicator size="small" color={COLORS.white} /> : <Text style={styles.submitButtonText}>Confirm & Complete</Text>}
-            </TouchableOpacity>
+            </ScrollView>
           </View>
         </View>
       </Modal>
