@@ -455,11 +455,11 @@ export default function CompleteKycScreen() {
               }
 
               let objectPath = value;
-              if (/^https?:\\/\\//i.test(value)) {
+              if (/^https?:\/\//i.test(value)) {
                 try {
                   const parsed = new URL(value);
                   const match = parsed.pathname.match(
-                    /\\/storage\\/v1\\/object\\/(?:public|sign|authenticated)\\/[^/]+\\/(.+)$/
+                    /\/storage\/v1\/object\/(?:public|sign|authenticated)\/[^/]+\/(.+)$/
                   );
                   if (!match) return;
                   objectPath = decodeURIComponent(match[1]);
@@ -470,7 +470,7 @@ export default function CompleteKycScreen() {
 
               const { data, error } = await supabase.storage
                 .from('rider-documents')
-                .createSignedUrl(objectPath.replace(/^\\/+/, ''), 60 * 60);
+                .createSignedUrl(objectPath.replace(/^\/+/, ''), 60 * 60);
 
               if (error || !data?.signedUrl) {
                 console.warn(`Unable to preview stored KYC document (${key}):`, error?.message);
