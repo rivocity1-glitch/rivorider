@@ -584,7 +584,7 @@ export default function ProfileScreen() {
     }
 
     return uploadToStorage(
-      `${prefix}-${rider.id}-${Date.now()}.jpg`,
+      `${rider.id}/${prefix}-${Date.now()}.jpg`,
       uri
     );
   };
