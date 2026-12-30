@@ -714,26 +714,9 @@ export default function CompleteKycScreen() {
       );
     }
 
-    const {
-      data: publicData,
-    } =
-      supabase.storage
-        .from('rider-documents')
-        .getPublicUrl(
-          filePath
-        );
-
-    if (
-      !publicData?.publicUrl
-    ) {
-      throw new Error(
-        `Unable to create URL for ${getReadableDocumentName(
-          type
-        )}.`
-      );
-    }
-
-    return publicData.publicUrl;
+    // The bucket is private. Persist the object path and let authorized
+    // screens generate short-lived signed URLs when displaying the document.
+    return filePath;
   };
 
   // ---------------------------------------------------------
