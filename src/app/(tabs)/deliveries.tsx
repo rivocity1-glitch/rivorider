@@ -21,6 +21,7 @@ import {
 } from 'react-native';
 import { COLORS, useTheme } from '../../context/ThemeContext';
 import { supabase } from '../../lib/supabase';
+import { getRiderOrderVendors } from '../../services/rider';
 import { navigateToVendor, navigateToVendorFromCustomer, navigateFromRiderToCustomer, previewVendorToCustomer } from '../../lib/customerNavigation';
 import {
   DEFAULT_RIVO_UPI_ID,
@@ -96,7 +97,6 @@ export default function DeliveriesScreen() {
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'upi'>('cash');
   const [rivoUpiId, setRivoUpiId] = useState(DEFAULT_RIVO_UPI_ID);
   const [amountReceived, setAmountReceived] = useState('');
-  const [transactionRef, setTransactionRef] = useState('');
   const [upiTxnRef, setUpiTxnRef] = useState('');
   const [upiExpiresAtMs, setUpiExpiresAtMs] = useState(0);
   const [upiSecondsLeft, setUpiSecondsLeft] = useState(UPI_QR_EXPIRY_SECONDS);
@@ -196,6 +196,7 @@ export default function DeliveriesScreen() {
           event: '*',
           schema: 'public',
           table: 'orders',
+          filter: `rider_id=eq.${currentRiderId}`,
         },
         (payload) => {
           try {
@@ -336,7 +337,6 @@ export default function DeliveriesScreen() {
           change_returned,
           customer_address_id,
           customer:customer_id ( customer_name, phone ),
-          vendor:vendor_id ( shop_name, phone ),
           customer_addresses:customer_address_id (
             id,
             customer_id,
@@ -363,15 +363,19 @@ const vendorIds = Array.from(
       );
 
       const vendorLocationsMap: Record<string, { latitude: number | null; longitude: number | null }> = {};
+      let vendorMetaMap: Record<string, { shop_name: string; phone?: string | null }> = {};
 
       if (vendorIds.length > 0) {
-        const { data: vendorProfiles, error: vendorProfilesError } = await supabase
-          .rpc('get_rider_vendor_locations', { p_vendor_ids: vendorIds });
+        const [locationsResult, vendorsResult] = await Promise.all([
+          supabase.rpc('get_rider_vendor_locations', { p_vendor_ids: vendorIds }),
+          getRiderOrderVendors(vendorIds),
+        ]);
+        vendorMetaMap = vendorsResult;
 
-        if (vendorProfilesError) {
-          console.warn('Vendor location lookup warning:', vendorProfilesError);
-        } else if (vendorProfiles) {
-          vendorProfiles.forEach((profile: any) => {
+        if (locationsResult.error) {
+          console.warn('Vendor location lookup warning:', locationsResult.error);
+        } else if (locationsResult.data) {
+          locationsResult.data.forEach((profile: any) => {
             vendorLocationsMap[profile.vendor_id] = {
               latitude: profile.latitude ?? null,
               longitude: profile.longitude ?? null,
@@ -451,7 +455,7 @@ const vendorIds = Array.from(
           customer_address_id: order.customer_address_id || null,
           vendor_location: vendorLocationsMap[order.vendor_id] || null,
           customer: Array.isArray(order.customer) ? order.customer[0] : order.customer,
-          vendor: Array.isArray(order.vendor) ? order.vendor[0] : order.vendor,
+          vendor: vendorMetaMap[order.vendor_id] || null,
           customer_addresses: resolvedAddress,
           rider_collection: collectionsMap[order.id] || null,
         };
@@ -822,7 +826,6 @@ setOrders(parsedOrders);
     const isAlreadyPaid = String(order.payment_status || '').toLowerCase() === 'paid';
     setPaymentMethod(isAlreadyPaid ? 'upi' : 'cash');
     setAmountReceived('');
-    setTransactionRef('');
     setUpiCopied(false);
     setUpiConfirmedByRider(false);
     if (!isAlreadyPaid) {
@@ -917,10 +920,7 @@ setOrders(parsedOrders);
         Alert.alert('QR Expired', 'This QR code has expired. Tap Generate Fresh QR before collecting payment.');
         return;
       }
-      if (!transactionRef.trim()) {
-        Alert.alert('UPI reference required', 'Confirm the payment in the customer’s UPI app and enter the UTR/transaction reference before recording collection.');
-        return;
-      }
+
       if (!upiConfirmedByRider) {
         Alert.alert('Confirmation required', 'Please confirm you personally checked that the UPI payment completed for the exact order amount.');
         return;
@@ -931,9 +931,6 @@ setOrders(parsedOrders);
     try {
       setSubmitting(true);
       const nowIso = new Date().toISOString();
-      const recordedRef = !orderAlreadyPaid && paymentMethod === 'upi'
-        ? transactionRef.trim()
-        : null;
       const collectionPayload = {
         order_id: selectedOrder.id,
         rider_id: currentRiderId,
@@ -941,9 +938,9 @@ setOrders(parsedOrders);
         order_amount: totalAmount,
         amount_received: orderAlreadyPaid ? 0 : totalAmount,
         change_returned: paymentMethod === 'cash' && !orderAlreadyPaid ? changeReturnedNum : 0,
-        transaction_reference: recordedRef,
+        transaction_reference: null,
         notes: !orderAlreadyPaid && paymentMethod === 'upi'
-          ? `UPI QR ref=${upiTxnRef}; UTR=${recordedRef}; awaiting_verification`
+          ? `UPI QR ref=${upiTxnRef}; awaiting_verification`
           : null,
         rider_earning: Number(selectedOrder.rider_earning || 0),
         rivo_margin: 0,
@@ -1001,7 +998,7 @@ setOrders(parsedOrders);
       const trackingRemarks = orderAlreadyPaid
         ? 'Delivery completed by rider. Order was already paid online.'
         : paymentMethod === 'upi'
-          ? `Delivery completed. UPI QR collection recorded (UTR: ${recordedRef}; QR ref: ${upiTxnRef}); awaiting payment verification.`
+          ? `Delivery completed. UPI QR collection recorded (QR ref: ${upiTxnRef}); awaiting payment verification.`
           : `Delivery completed. Cash received: ${cashReceivedNum.toFixed(2)}; change returned: ${changeReturnedNum.toFixed(2)}.`;
       const { error: trackingError } = await supabase.from('order_tracking').insert({
         order_id: selectedOrder.id,
@@ -1017,7 +1014,6 @@ setOrders(parsedOrders);
       setModalVisible(false);
       setSelectedOrder(null);
       setAmountReceived('');
-      setTransactionRef('');
       setUpiConfirmedByRider(false);
       showSuccessToast(
         !orderAlreadyPaid && paymentMethod === 'upi'
@@ -1042,7 +1038,7 @@ setOrders(parsedOrders);
 
     if (activeTab === 'active') {
       const isDeliveredStillReturning = currentStatus === 'delivered' && colStatus !== 'returned_to_store';
-      const isNormalActive = ['packed', 'picked_up', 'out_for_delivery'].includes(currentStatus);
+      const isNormalActive = ['assigned', 'accepted', 'picking', 'preparing', 'prepared', 'ready_for_pickup', 'waiting_rider', 'packed', 'picked_up', 'out_for_delivery'].includes(currentStatus);
       matchesTab = isNormalActive || isDeliveredStillReturning;
     } else if (activeTab === 'completed') {
       const isFullyReturned = currentStatus === 'delivered' && colStatus === 'returned_to_store';
@@ -1060,6 +1056,13 @@ setOrders(parsedOrders);
 
   const getStatusColor = (status: string) => {
     switch (status?.toLowerCase()) {
+      case 'assigned':
+      case 'accepted': return isDarkMode ? '#1E3A8A' : '#DBEAFE';
+      case 'picking':
+      case 'preparing': return isDarkMode ? '#451A03' : '#FEF3C7';
+      case 'prepared':
+      case 'ready_for_pickup':
+      case 'waiting_rider': return isDarkMode ? '#1E3A8A' : '#E0F2FE';
       case 'packed': return isDarkMode ? '#4C1D95' : '#F3E8FF';
       case 'picked_up': return isDarkMode ? '#881337' : '#FFE4E6';
       case 'out_for_delivery': return isDarkMode ? '#164E63' : '#E0F7FA';
@@ -1070,6 +1073,13 @@ setOrders(parsedOrders);
 
   const getStatusTextColor = (status: string) => {
     switch (status?.toLowerCase()) {
+      case 'assigned':
+      case 'accepted': return isDarkMode ? '#BFDBFE' : '#1D4ED8';
+      case 'picking':
+      case 'preparing': return isDarkMode ? '#FDE68A' : '#92400E';
+      case 'prepared':
+      case 'ready_for_pickup':
+      case 'waiting_rider': return isDarkMode ? '#BAE6FD' : '#0369A1';
       case 'packed': return isDarkMode ? '#E9D5FF' : '#9333EA';
       case 'picked_up': return isDarkMode ? '#FECDD3' : '#E11D48';
       case 'out_for_delivery': return isDarkMode ? '#A5F3FC' : '#00838F';
@@ -1127,7 +1137,7 @@ setOrders(parsedOrders);
     ? !selectedOrder
     : paymentMethod === 'cash'
       ? !selectedOrder || !receivedInputValid()
-      : !selectedOrder || upiLifecycle === 'EXPIRED' || !transactionRef.trim() || !upiConfirmedByRider;
+      : !selectedOrder || upiLifecycle === 'EXPIRED' || !upiConfirmedByRider;
 
   return (
     <View style={{ flex: 1, backgroundColor: theme.bg }}>
@@ -1772,17 +1782,23 @@ setOrders(parsedOrders);
                         ) : null}
                       </View>
 
-                      <Text style={[styles.fieldLabel, { color: theme.text, marginTop: 14 }]}>UPI Transaction Reference / UTR *</Text>
-                      <TextInput style={[styles.modalInput, { backgroundColor: theme.bg, borderColor: theme.border, color: theme.text }]} placeholder="Enter UTR from customer's confirmed payment" placeholderTextColor={theme.textMuted} value={transactionRef} onChangeText={setTransactionRef} />
+                      <View style={{ marginTop: 12, padding: 11, borderRadius: 12, backgroundColor: isDarkMode ? '#451A03' : '#FEF3C7', borderWidth: 1, borderColor: '#F59E0B' }}>
+                        <Text style={{ fontSize: 11, fontWeight: '800', color: isDarkMode ? '#FDE68A' : '#92400E' }}>
+                          Important: A screenshot is NOT valid proof of payment.
+                        </Text>
+                        <Text style={{ fontSize: 11, color: isDarkMode ? '#FDE68A' : '#92400E', marginTop: 3, lineHeight: 15 }}>
+                          Confirm the payment actually succeeded for the exact order amount before completing delivery.
+                        </Text>
+                      </View>
 
                       <TouchableOpacity
                         activeOpacity={0.8}
                         onPress={() => setUpiConfirmedByRider((prev) => !prev)}
-                        style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10, marginTop: 12, padding: 10, borderRadius: 12, backgroundColor: theme.bg, borderWidth: 1, borderColor: upiConfirmedByRider ? COLORS.emeraldGreen : theme.border }}
+                        style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10, marginTop: 10, padding: 10, borderRadius: 12, backgroundColor: theme.bg, borderWidth: 1, borderColor: upiConfirmedByRider ? COLORS.emeraldGreen : theme.border }}
                       >
                         <Ionicons name={upiConfirmedByRider ? 'checkbox' : 'square-outline'} size={20} color={upiConfirmedByRider ? COLORS.emeraldGreen : theme.textMuted} />
                         <Text style={{ flex: 1, fontSize: 11, color: theme.text, lineHeight: 16 }}>
-                          I checked that payment of <Text style={{ fontWeight: '800' }}>{RUPEE}{Number(selectedOrder?.total_amount || 0).toFixed(2)}</Text> succeeded (not just a screenshot). I understand automated bank verification is not yet connected, so this order stays awaiting reconciliation.
+                          I personally confirmed that payment of <Text style={{ fontWeight: '800' }}>{RUPEE}{Number(selectedOrder?.total_amount || 0).toFixed(2)}</Text> succeeded (not just a screenshot). Automated bank verification is not yet connected, so this order stays awaiting reconciliation.
                         </Text>
                       </TouchableOpacity>
                     </View>
