@@ -1,0 +1,47 @@
+RIVOCITY RIDER APP — OPERATING GUIDE
+Repository: rivocity1-glitch/rivorider
+Branch: main
+Purpose: Android application for delivery riders who fulfil assigned RivoCity orders.
+
+1. ROLE IN THE PLATFORM
+The Rider App is the rider-facing mobile application. It connects an authenticated rider to their rider profile, assigned stores/orders, delivery workflow, location and operational communications. Rider data and order access are controlled by Supabase Auth, RLS and approved database functions.
+
+2. RIDER LIFECYCLE
+- Rider registers or signs in using the supported authentication flow.
+- Rider completes profile and required KYC information, including selfie/document uploads where requested.
+- Admin reviews the rider's onboarding/KYC information.
+- Once approved and active, the rider can use the operational features enabled for that account.
+- Rider keeps profile and payout details accurate and uses the app to handle assigned work.
+
+3. ORDER AND DELIVERY FLOW
+- The app loads the authenticated rider's eligible assignments; it must not expose another rider's orders.
+- Rider reviews order/store and delivery details.
+- Rider follows the available order status actions in sequence.
+- Location and tracking features require the relevant device permission and working location services.
+- Foreground notification banners and push notifications communicate relevant events.
+- On completion, the order state is persisted in Supabase and reflected to the customer/vendor/admin surfaces according to the shared workflow.
+
+4. PROFILE, KYC AND PRIVATE FILES
+- Selfie and KYC documents are uploaded to the private rider-documents Storage bucket under the rider's own folder.
+- The rider can read only their own files through the applicable Storage RLS policies.
+- Private files should be displayed using authenticated downloads or signed URLs. A public object URL does not make a private object readable.
+- Do not share KYC links or screenshots outside authorised review processes.
+
+5. NOTIFICATIONS
+Firebase Cloud Messaging is used for push delivery in the configured mobile build. Notification registration depends on a valid device token, Firebase native configuration and notification permissions. The app should handle foreground and background notification states. Push delivery is not guaranteed when device permissions, network or OS restrictions prevent it.
+
+6. BUILD AND LOCAL DEVELOPMENT
+Install: npm install
+Start Metro for the development client: npm start
+Android local native run: npm run android
+Web preview: npm run web
+The app uses Expo Router. Customer and Rider apps use separate Metro ports (Rider: 8082; Customer: 8081) and must be built/installed as separate application targets. Confirm the Android application ID and native Firebase configuration before producing a release.
+For a local Android release build, use the repository's Gradle/Expo native project configuration and the verified signing keystore. Never commit keystores, passwords, service account files or google-services.json if repository policy treats them as private.
+
+7. SUPPORT / TROUBLESHOOTING
+If an assignment is missing, check rider approval/active state, assignment records, RLS and the relevant RPC response.
+If location is missing, check Android location permission, GPS, network and app permission state.
+If a selfie/document is blank, check the stored object path, rider folder ownership, Storage SELECT policy and signed-URL resolution.
+If push is missing, check notification permission, FCM token registration, Firebase project/package match and dispatch logs.
+
+This guide describes the intended production workflow. Exact available actions depend on rider approval, current assignment and backend state.
