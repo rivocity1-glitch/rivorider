@@ -443,13 +443,53 @@ export default function CompleteKycScreen() {
           }
         }
 
+        // Resolve stored private object paths to short-lived URLs for previews.
+        // Local file URIs from an unfinished draft are left untouched.
+        const resolvedDocuments = { ...loadedDocuments };
+        await Promise.all(
+          (Object.keys(resolvedDocuments) as (keyof DocumentState)[]).map(
+            async (key) => {
+              const value = resolvedDocuments[key];
+              if (!value || value.startsWith('file://') || value.startsWith('content://')) {
+                return;
+              }
+
+              let objectPath = value;
+              if (/^https?:\/\//i.test(value)) {
+                try {
+                  const parsed = new URL(value);
+                  const match = parsed.pathname.match(
+                    /\/storage\/v1\/object\/(?:public|sign|authenticated)\/[^/]+\/(.+)$/
+                  );
+                  if (!match) return;
+                  objectPath = decodeURIComponent(match[1]);
+                } catch {
+                  return;
+                }
+              }
+
+              const { data, error } = await supabase.storage
+                .from('rider-documents')
+                .createSignedUrl(objectPath.replace(/^\/+/, ''), 60 * 60);
+
+              if (error || !data?.signedUrl) {
+                console.warn(`Unable to preview stored KYC document (${key}):`, error?.message);
+                resolvedDocuments[key] = '';
+                return;
+              }
+
+              resolvedDocuments[key] = data.signedUrl;
+            }
+          )
+        );
+
         if (!mounted) return;
 
         setFormData(loadedForm);
-        setDocuments(loadedDocuments);
+        setDocuments(resolvedDocuments);
 
         setInitialFormData(loadedForm);
-        setInitialDocuments(loadedDocuments);
+        setInitialDocuments(resolvedDocuments);
 
         setCurrentStep(restoredStep);
 
@@ -714,26 +754,9 @@ export default function CompleteKycScreen() {
       );
     }
 
-    const {
-      data: publicData,
-    } =
-      supabase.storage
-        .from('rider-documents')
-        .getPublicUrl(
-          filePath
-        );
-
-    if (
-      !publicData?.publicUrl
-    ) {
-      throw new Error(
-        `Unable to create URL for ${getReadableDocumentName(
-          type
-        )}.`
-      );
-    }
-
-    return publicData.publicUrl;
+    // The rider-documents bucket is private. Persist the object path,
+    // not a public URL; signed URLs are generated only when previewing.
+    return filePath;
   };
 
   // ---------------------------------------------------------
