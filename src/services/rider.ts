@@ -1,5 +1,26 @@
 import { supabase } from '../lib/supabase';
 
+export interface AssignedVendor {
+  id: string;
+  shop_name: string;
+  store_name?: string | null;
+  store_status?: string | null;
+  city?: string | null;
+  address_line1?: string | null;
+  address_line2?: string | null;
+  phone?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+}
+
+export interface RiderOrderVendor {
+  vendor_id: string;
+  shop_name: string;
+  store_name?: string | null;
+  phone?: string | null;
+  store_status?: string | null;
+}
+
 export async function getCurrentRiderProfile() {
   const {
     data: { user },
@@ -18,37 +39,72 @@ export async function getCurrentRiderProfile() {
   return data;
 }
 
-export async function getAssignedVendors() {
+/**
+ * Fetches vendors assigned to the authenticated rider via the narrowly scoped
+ * SECURITY DEFINER RPC `get_rider_assigned_vendors()` so RLS on `public.vendors`
+ * remains strict while riders can still view their assigned store details.
+ */
+export async function getAssignedVendors(): Promise<AssignedVendor[]> {
   const {
     data: { user },
   } = await supabase.auth.getUser();
 
   if (!user) return [];
 
-  const { data: rider, error: riderError } = await supabase
-    .from('riders')
-    .select('id')
-    .eq('auth_user_id', user.id)
-    .maybeSingle();
+  const { data, error } = await supabase.rpc('get_rider_assigned_vendors');
 
-  if (riderError || !rider) return [];
+  if (error) {
+    // Throw so callers can show an accurate error state instead of a false
+    // "No stores assigned" message.
+    console.error('[Rider] Failed to fetch assigned vendors:', error);
+    throw error;
+  }
 
-  const { data, error } = await supabase
-    .from('rider_vendor_assignments')
-    .select(`
-      vendors (
-        id,
-        shop_name
-      )
-    `)
-    .eq('rider_id', rider.id);
+  return ((data || []) as any[]).map((row) => ({
+    id: row.vendor_id ?? row.id,
+    shop_name: row.store_name || row.shop_name || 'Store',
+    store_name: row.store_name ?? null,
+    store_status: row.store_status ?? null,
+    city: row.city ?? null,
+    address_line1: row.address_line1 ?? null,
+    address_line2: row.address_line2 ?? null,
+    phone: row.phone ?? null,
+    latitude: row.latitude ?? null,
+    longitude: row.longitude ?? null,
+  }));
+}
 
-  if (error) throw error;
+/**
+ * Fetches minimal store display metadata (name, phone, open/closed status)
+ * for vendors connected to orders assigned to the authenticated rider.
+ */
+export async function getRiderOrderVendors(
+  vendorIds: string[]
+): Promise<Record<string, RiderOrderVendor>> {
+  const uniqueIds = Array.from(new Set((vendorIds || []).filter(Boolean)));
+  if (uniqueIds.length === 0) return {};
 
-  return (data?.map((assignment: any) => assignment.vendors).filter(Boolean) || []) as {
-    id: string;
-    shop_name: string;
-  }[];
+  const { data, error } = await supabase.rpc('get_rider_order_vendors', {
+    p_vendor_ids: uniqueIds,
+  });
+
+  if (error) {
+    console.warn('[Rider] Vendor summary lookup warning:', error.message);
+    return {};
+  }
+
+  const map: Record<string, RiderOrderVendor> = {};
+  ((data || []) as any[]).forEach((row) => {
+    if (!row?.vendor_id) return;
+    map[row.vendor_id] = {
+      vendor_id: row.vendor_id,
+      shop_name: row.store_name || row.shop_name || 'Rivo Store',
+      store_name: row.store_name ?? null,
+      phone: row.phone ?? null,
+      store_status: row.store_status ?? null,
+    };
+  });
+  return map;
 }
 
 export async function updateAvailabilityStatus(status: string) {

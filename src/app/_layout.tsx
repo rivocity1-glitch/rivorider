@@ -3,7 +3,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useFonts } from 'expo-font';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ThemeProvider } from '../context/ThemeContext';
 import AnimatedSplash from '../../components/splash/AnimatedSplash';
@@ -61,6 +61,8 @@ export default function RootLayout() {
   const insets = useSafeAreaInsets();
   const pendingActionUrlRef = useRef<string | null>(null);
   const lastForegroundNotificationIdRef = useRef<string | null>(null);
+  const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [foregroundBanner, setForegroundBanner] = useState<{ title: string; body: string; actionUrl: string | null } | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -166,13 +168,17 @@ export default function RootLayout() {
           return;
         }
         lastForegroundNotificationIdRef.current = payload.notificationId;
-        const buttons = payload.actionUrl
-          ? [
-              { text: 'Open', onPress: () => navigateToActionUrl(payload.actionUrl) },
-              { text: 'Dismiss', style: 'cancel' as const },
-            ]
-          : [{ text: 'OK', style: 'cancel' as const }];
-        Alert.alert(payload.title, payload.body, buttons);
+        // Show a non-blocking banner instead of an intrusive Open/Dismiss alert dialog.
+        if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
+        setForegroundBanner({
+          title: payload.title,
+          body: payload.body,
+          actionUrl: payload.actionUrl,
+        });
+        bannerTimerRef.current = setTimeout(() => {
+          setForegroundBanner(null);
+          bannerTimerRef.current = null;
+        }, 4500);
       },
     });
   }, [router]);
@@ -203,7 +209,18 @@ export default function RootLayout() {
       console.warn('Rider FCM registration failed:', pushError);
     });
 
+    // Re-sync FCM registration when returning to the foreground so refreshed
+    // tokens or newly granted OS permissions are picked up promptly.
+    const appStateSub = AppState.addEventListener('change', (state) => {
+      if (state === 'active' && session?.user?.id) {
+        registerRiderPushToken(session.user.id).catch((pushError) => {
+          console.warn('Rider FCM foreground re-sync failed:', pushError);
+        });
+      }
+    });
+
     return () => {
+      appStateSub.remove();
       stopRiderFcmTokenRefresh();
     };
   }, [session?.user?.id]);
@@ -267,6 +284,46 @@ export default function RootLayout() {
           <Stack.Screen name="support-lite" options={{ headerShown: false }} />
         </Stack>
 
+        {foregroundBanner && (
+          <Pressable
+            onPress={() => {
+              const target = foregroundBanner.actionUrl;
+              setForegroundBanner(null);
+              if (bannerTimerRef.current) {
+                clearTimeout(bannerTimerRef.current);
+                bannerTimerRef.current = null;
+              }
+              if (target && isSafeActionUrl(target)) {
+                if (target.startsWith('/')) router.push(target as any);
+                else Linking.openURL(target).catch(() => {});
+              }
+            }}
+            style={[styles.notificationBanner, { top: Math.max(insets.top, 10) + 6 }]}
+          >
+            <View style={styles.notificationBannerIcon}>
+              <Ionicons name="notifications-outline" size={18} color="#0D0D0D" />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.notificationBannerTitle} numberOfLines={1}>{foregroundBanner.title}</Text>
+              <Text style={styles.notificationBannerBody} numberOfLines={2}>{foregroundBanner.body}</Text>
+            </View>
+            <Pressable
+              hitSlop={10}
+              accessibilityLabel="Dismiss notification"
+              onPress={(e) => {
+                e.stopPropagation();
+                setForegroundBanner(null);
+                if (bannerTimerRef.current) {
+                  clearTimeout(bannerTimerRef.current);
+                  bannerTimerRef.current = null;
+                }
+              }}
+            >
+              <Ionicons name="close" size={18} color="#94A3B8" />
+            </Pressable>
+          </Pressable>
+        )}
+
         {showReminder && promptDismissed && (
           <Pressable onPress={() => setPromptDismissed(false)} style={[styles.floatingReminder, { bottom: Math.max(insets.bottom, 12) + 82 }]}>
             <Ionicons name="person-circle-outline" size={19} color="#0D0D0D" />
@@ -319,4 +376,34 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 3 }, elevation: 6, zIndex: 100,
   },
   feedbackPressed: { opacity: 0.78, transform: [{ scale: 0.96 }] },
+  notificationBanner: {
+    position: 'absolute',
+    left: 14,
+    right: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#0D0D0D',
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderWidth: 1,
+    borderColor: '#2ECC71',
+    shadowColor: '#000000',
+    shadowOpacity: 0.25,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 6 },
+    elevation: 14,
+    zIndex: 200,
+  },
+  notificationBannerIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: '#2ECC71',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  notificationBannerTitle: { color: '#FFFFFF', fontSize: 13, fontWeight: '800' },
+  notificationBannerBody: { color: '#CBD5E1', fontSize: 12, marginTop: 1, lineHeight: 16 },
 });
