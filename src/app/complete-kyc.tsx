@@ -714,9 +714,26 @@ export default function CompleteKycScreen() {
       );
     }
 
-    // The bucket is private. Persist the object path and let authorized
-    // screens generate short-lived signed URLs when displaying the document.
-    return filePath;
+    const {
+      data: publicData,
+    } =
+      supabase.storage
+        .from('rider-documents')
+        .getPublicUrl(
+          filePath
+        );
+
+    if (
+      !publicData?.publicUrl
+    ) {
+      throw new Error(
+        `Unable to create URL for ${getReadableDocumentName(
+          type
+        )}.`
+      );
+    }
+
+    return publicData.publicUrl;
   };
 
   // ---------------------------------------------------------
