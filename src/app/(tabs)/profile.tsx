@@ -557,9 +557,12 @@ export default function ProfileScreen() {
       throw uploadError;
     }
 
-    // Store the private bucket object path, not a public URL.
-    // Admin and rider screens resolve it through authenticated signed URLs.
-    return fileName;
+    const { data } =
+      supabase.storage
+        .from('rider-documents')
+        .getPublicUrl(fileName);
+
+    return data.publicUrl;
   };
 
   const uploadIfNeeded = async (
