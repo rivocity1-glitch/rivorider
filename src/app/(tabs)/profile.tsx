@@ -336,6 +336,38 @@ export default function ProfileScreen() {
         profileData || null
       );
 
+      // rider-documents is private. Resolve the stored object path to a
+      // short-lived authenticated URL for the profile image.
+      const storedSelfie =
+        riderData.selfie_photo_url ||
+        profileData?.selfie_photo_url ||
+        '';
+
+      if (storedSelfie) {
+        const storageMarker = '/rider-documents/';
+        const markerIndex = storedSelfie.indexOf(storageMarker);
+        const selfiePath =
+          markerIndex >= 0
+            ? decodeURIComponent(
+                storedSelfie
+                  .slice(markerIndex + storageMarker.length)
+                  .split('?')[0]
+              )
+            : storedSelfie;
+
+        const { data: selfieData, error: selfieError } =
+          await supabase.storage
+            .from('rider-documents')
+            .createSignedUrl(selfiePath, 60 * 60);
+
+        if (selfieError) {
+          console.warn('Could not create rider selfie preview URL:', selfieError.message);
+          setSelfieUri('');
+        } else {
+          setSelfieUri(selfieData.signedUrl);
+        }
+      }
+
       startAnimations();
     } catch (err: any) {
       setError(
@@ -557,12 +589,8 @@ export default function ProfileScreen() {
       throw uploadError;
     }
 
-    const { data } =
-      supabase.storage
-        .from('rider-documents')
-        .getPublicUrl(fileName);
-
-    return data.publicUrl;
+    // Store the private object path, never a public URL.
+    return fileName;
   };
 
   const uploadIfNeeded = async (
@@ -574,6 +602,14 @@ export default function ProfileScreen() {
     }
 
     if (uri.startsWith('http')) {
+      // Older records contain a public-URL-shaped path for this private bucket.
+      const marker = '/rider-documents/';
+      const markerIndex = uri.indexOf(marker);
+      if (markerIndex >= 0) {
+        return decodeURIComponent(
+          uri.slice(markerIndex + marker.length).split('?')[0]
+        );
+      }
       return uri;
     }
 
