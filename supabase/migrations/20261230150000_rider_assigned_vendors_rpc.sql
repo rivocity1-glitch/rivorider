@@ -67,6 +67,7 @@ $$;
 
 REVOKE ALL ON FUNCTION rls_private.get_rider_assigned_vendors() FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.get_rider_assigned_vendors() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION rls_private.get_rider_assigned_vendors() TO authenticated;
 GRANT EXECUTE ON FUNCTION public.get_rider_assigned_vendors() TO authenticated;
 
 CREATE OR REPLACE FUNCTION rls_private.get_rider_order_vendors(p_vendor_ids uuid[])
@@ -124,4 +125,5 @@ $$;
 
 REVOKE ALL ON FUNCTION rls_private.get_rider_order_vendors(uuid[]) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.get_rider_order_vendors(uuid[]) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION rls_private.get_rider_order_vendors(uuid[]) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.get_rider_order_vendors(uuid[]) TO authenticated;
